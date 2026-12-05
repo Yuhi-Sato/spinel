@@ -15,14 +15,14 @@ jobs:
       matrix:
         include:
           - change: offsets
-            sha: 347645a357cff3a947416ccd361b94a60d4c0668
-            tree: ee4cdca7c207a354127d8239f6151c63c71c26f0
+            sha: 8e9bc69192353aab218e52094146184391aa7f41
+            regression: test/boxed_matchdata_optional_offsets.rb
           - change: ranges
-            sha: c8b0baca0b7b7c6d5925f0ed2aabcc1429e0eeb4
-            tree: 8a2f93cc1399c5edff327d8963e82c09f239c22b
+            sha: 9789eba4d9adee107c8bcf324732da5382ff3a67
+            regression: test/matchdata_values_at_range_forms.rb
           - change: rows
-            sha: cf260f8c655b079bb388584658ed706e225297fe
-            tree: f1a98d8e7185de4ae1463c18177d2cd21d685e38
+            sha: 0e849070d08df7e2d91129d8a39d22c8bcae8ab6
+            regression: test/block_built_row_store_through_aliases.rb
     env:
       CC: clang
     steps:
@@ -34,13 +34,10 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '4.0'
-      - name: Include the upstream file-reading fix
+      - name: Check the change against master
         run: |
-          test "$(git rev-parse HEAD^)" = 880b30adacbed9e63891fbfdcc45800553b16776
+          test "$(git rev-parse HEAD^)" = 9e40f7f92caf90c0b819e2d3a78ff528c67b47dc
           ruby tools/gate.rb check-range HEAD^ HEAD
-          git fetch --no-tags --depth=2 https://github.com/matz/spinel.git 1f556f536694d0758f6f09b23557dfe087f982cc
-          git -c user.name='Gate check' -c user.email='gate@localhost' merge --no-edit FETCH_HEAD
-          test "$(git rev-parse HEAD^{tree})" = "${{ matrix.tree }}"
       - run: make deps
       - name: Check the word-count benchmark against its expected result
         shell: bash
@@ -49,6 +46,10 @@ jobs:
           bin/spinel benchmark/bm_io_wordcount.rb -o "$RUNNER_TEMP/wordcount"
           "$RUNNER_TEMP/wordcount" > "$RUNNER_TEMP/wordcount.out"
           diff -u benchmark/bm_io_wordcount.rb.expected "$RUNNER_TEMP/wordcount.out"
+      - name: Compare the regression with CRuby
+        run: bin/spinel diff "${{ matrix.regression }}"
+      - name: Check the shared runtime object and backtraces
+        run: make -j2 poly-cold-test backtrace-test
       - name: Run the full upstream gate
         shell: bash
         run: |
