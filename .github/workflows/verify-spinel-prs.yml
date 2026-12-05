@@ -14,8 +14,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - change: upstream-master
-            sha: 880b30adacbed9e63891fbfdcc45800553b16776
+          - change: offsets
+            sha: 347645a357cff3a947416ccd361b94a60d4c0668
+            tree: ee4cdca7c207a354127d8239f6151c63c71c26f0
+          - change: ranges
+            sha: c8b0baca0b7b7c6d5925f0ed2aabcc1429e0eeb4
+            tree: 8a2f93cc1399c5edff327d8963e82c09f239c22b
+          - change: rows
+            sha: cf260f8c655b079bb388584658ed706e225297fe
+            tree: f1a98d8e7185de4ae1463c18177d2cd21d685e38
     env:
       CC: clang
     steps:
@@ -27,9 +34,21 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '4.0'
-      - name: Verify the baseline
-        run: test "$(git rev-parse HEAD)" = 880b30adacbed9e63891fbfdcc45800553b16776
+      - name: Include the upstream file-reading fix
+        run: |
+          test "$(git rev-parse HEAD^)" = 880b30adacbed9e63891fbfdcc45800553b16776
+          ruby tools/gate.rb check-range HEAD^ HEAD
+          git fetch --no-tags --depth=2 https://github.com/matz/spinel.git 1f556f536694d0758f6f09b23557dfe087f982cc
+          git -c user.name='Gate check' -c user.email='gate@localhost' merge --no-edit FETCH_HEAD
+          test "$(git rev-parse HEAD^{tree})" = "${{ matrix.tree }}"
       - run: make deps
+      - name: Check the word-count benchmark against its expected result
+        shell: bash
+        run: |
+          make -j"$(nproc)" all
+          bin/spinel benchmark/bm_io_wordcount.rb -o "$RUNNER_TEMP/wordcount"
+          "$RUNNER_TEMP/wordcount" > "$RUNNER_TEMP/wordcount.out"
+          diff -u benchmark/bm_io_wordcount.rb.expected "$RUNNER_TEMP/wordcount.out"
       - name: Run the full upstream gate
         shell: bash
         run: |
