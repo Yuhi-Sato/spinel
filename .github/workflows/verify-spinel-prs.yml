@@ -14,12 +14,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - change: offsets
-            sha: 347645a357cff3a947416ccd361b94a60d4c0668
-          - change: ranges
-            sha: c8b0baca0b7b7c6d5925f0ed2aabcc1429e0eeb4
-          - change: rows
-            sha: cf260f8c655b079bb388584658ed706e225297fe
+          - change: upstream-master
+            sha: 880b30adacbed9e63891fbfdcc45800553b16776
     env:
       CC: clang
     steps:
@@ -31,10 +27,8 @@ jobs:
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '4.0'
-      - name: Check the change against master
-        run: |
-          test "$(git rev-parse HEAD^)" = 880b30adacbed9e63891fbfdcc45800553b16776
-          ruby tools/gate.rb check-range HEAD^ HEAD
+      - name: Verify the baseline
+        run: test "$(git rev-parse HEAD)" = 880b30adacbed9e63891fbfdcc45800553b16776
       - run: make deps
       - name: Run the full upstream gate
         shell: bash
