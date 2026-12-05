@@ -1,0 +1,49 @@
+name: Spinel PR verification
+on:
+  push:
+    branches: [codex/verify-spinel-20261206]
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    name: make gate (${{ matrix.change }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - change: offsets
+            sha: 347645a357cff3a947416ccd361b94a60d4c0668
+          - change: ranges
+            sha: c8b0baca0b7b7c6d5925f0ed2aabcc1429e0eeb4
+          - change: rows
+            sha: cf260f8c655b079bb388584658ed706e225297fe
+    env:
+      CC: clang
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0'
+      - name: Check the change against master
+        run: |
+          test "$(git rev-parse HEAD^)" = 880b30adacbed9e63891fbfdcc45800553b16776
+          ruby tools/gate.rb check-range HEAD^ HEAD
+      - run: make deps
+      - name: Run the full upstream gate
+        shell: bash
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" gate 2>&1 | tee "$RUNNER_TEMP/gate.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-${{ matrix.change }}
+          path: ${{ runner.temp }}/gate.log
+          if-no-files-found: ignore
