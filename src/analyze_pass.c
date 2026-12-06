@@ -15007,6 +15007,11 @@ static int bind_data_new_kwrest(Compiler *c, int call_id, int imi, int dk) {
 
 static int bind_zsuper_params(Compiler *c, int id, Scope *s, Scope *pm);
 
+int hash_may_carry_default_proc(Compiler *c, int source) {
+  TyKind t = infer_type(c, source);
+  return (t == TY_POLY || (ty_is_hash(t) && ty_hash_val(t) == TY_POLY)) && !hash_new_blockless(c, source);
+}
+
 /* Does the Hash method `mi`, one the program added to Hash, replace its
    receiver with a Hash that may carry a default block: a `replace(other)` on
    self whose other is a boxed value or a Hash of boxed values, the variants
@@ -15036,8 +15041,7 @@ static int hash_method_replaces_self(Compiler *c, int mi, int hci, int depth) {
     int an = 0;
     const int *av = nt_call_args(nt, id, &an);
     if (!sp_streq(nm, "replace") || an != 1) continue;
-    TyKind ot = infer_type(c, av[0]);
-    hit = (ot == TY_POLY || (ty_is_hash(ot) && ty_hash_val(ot) == TY_POLY)) && !hash_new_blockless(c, av[0]);
+    hit = hash_may_carry_default_proc(c, av[0]);
   }
   free(ids);
   return hit;

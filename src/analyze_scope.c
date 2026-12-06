@@ -15586,8 +15586,15 @@ static int infer_hash_aset_call(Compiler *c, int id) {
   int recv = nt_ref(nt, id, "receiver"), a = nt_ref(nt, id, "arguments"), ac = 0;
   const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &ac) : NULL;
   if (recv < 0 || infer_type(c, recv) != TY_POLY) return 0;
-  int merge = is_hash_merge_bang(nt_str(nt, id, "name")), known = 0;
-  if (merge) {
+  const char *name = nt_str(nt, id, "name");
+  int merge = is_hash_merge_bang(name), replace = sp_streq(name, "replace"), known = 0;
+  if (replace) {
+    /* A default proc needs a slot on the actual Hash, including when one
+       of the other values the parameter can hold is an Array. A lowered
+       transform keeps the receiver's default. */
+    known = ac == 1 && !nt_str(nt, id, "bang_splice") && hash_may_carry_default_proc(c, av[0]);
+  }
+  else if (merge) {
     if (ac < 1 || nt_ref(nt, id, "block") >= 0) return 0;
     for (int i = 0; i < ac; i++) {
       TyKind t = infer_type(c, av[i]);
@@ -15606,8 +15613,11 @@ static int infer_hash_aset_call(Compiler *c, int id) {
   int m = f->memo_at[(size_t)id * 4 + 1] - 1, changed = 0;
   for (int j = 0; j < (merge ? ac : 1); j++) {
     TyKind t = merge ? infer_type(c, av[j]) : TY_UNKNOWN;
-    TyKind hk = merge ? ty_hash_key(t) : infer_type(c, av[0]);
-    TyKind hv = merge ? ty_hash_val(t) : infer_type(c, av[1]);
+    TyKind hk = TY_POLY, hv = TY_POLY;
+    if (!replace) {
+      hk = merge ? ty_hash_key(t) : infer_type(c, av[0]);
+      hv = merge ? ty_hash_val(t) : infer_type(c, av[1]);
+    }
     if (hk == TY_UNKNOWN || hv == TY_UNKNOWN) continue;
     for (int i = 0; i < f->memo[m].nhash; i++) changed |= widen_hash_arg_for_store(c, f->memo[m].hash[i], hk, hv);
   }
@@ -15689,7 +15699,7 @@ int infer_ivar_types(Compiler *c) {
         if (cn) {
           char sb[256];
           keep = sp_streq(cn, "instance_variable_set") || is_store_alias(cn) ||
-                 is_hash_merge_bang(cn) ||
+                 is_hash_merge_bang(cn) || sp_streq(cn, "replace") ||
                  (nt_ref(nt, id, "receiver") >= 0 && setter_base_name(cn, sb, sizeof sb));
         }
       }
@@ -15934,7 +15944,7 @@ int infer_ivar_types(Compiler *c) {
         if (infer_struct_aset_call(c, id, &nilw, &aset)) changed = 1;
         continue;
       }
-      if (is_hash_merge_bang(nt_str(nt, id, "name"))) {
+      if (is_hash_merge_bang(nt_str(nt, id, "name")) || sp_streq(nt_str(nt, id, "name"), "replace")) {
         if (infer_hash_aset_call(c, id)) changed = 1;
         continue;
       }

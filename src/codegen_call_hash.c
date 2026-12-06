@@ -599,15 +599,13 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, " _t%d; })", trp);
     return 1;
   }
-  /* any Hash, or a boxed value, which sp_poly_hash_replace checks is one */
+  /* The runtime checks the receiver before calling the source's #to_hash. */
   TyKind ot = repr_of(c, argv[0]).as_ty;
   if (rt == TY_POLY_POLY_HASH && (cvk != TY_UNKNOWN || dyn || ty_is_hash(ot) || ot == TY_POLY)) {
     int th = ++g_tmp;
     buf_printf(b, "({ sp_PolyPolyHash *_t%d = ", th); emit_expr(c, recv, b);
     buf_printf(b, "; SP_GC_ROOT(_t%d); (void)sp_poly_hash_replace(sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH), ", th, th);
-    if (cvk != TY_UNKNOWN) emit_boxed_text(c, cvk, cv.p ? cv.p : "NULL", b);
-    else if (dyn) { buf_puts(b, "sp_kw_splat_conv("); emit_boxed(c, argv[0], b); buf_puts(b, ", 0)"); }
-    else emit_boxed(c, argv[0], b);
+    emit_boxed(c, argv[0], b);
     buf_printf(b, ", %d); _t%d; })", keep_default, th);
     free(cv.p);
     return 1;
