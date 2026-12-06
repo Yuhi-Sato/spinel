@@ -10139,9 +10139,10 @@ static int sym_proc_yield_block(Compiler *c, int lam, int lblk) {
 /* `recv.max(n) { }` (or min's) where the program defs an instance method of
    the name: the call may reach that method, which the lowering to sort
    below would take from it. The call becomes
-     recv.is_a?(Array) && !recv.is_a?(K1) && ... ? <the copy lowered> : <the call>
-   for the classes and modules K1, ... whose bodies def it (an Array
-   subclass's own method runs as its class's), and the copy is answered for
+     recv.is_a?(Enumerable) && !(defined?(K1) && recv.is_a?(K1)) && ...
+       ? <the copy lowered> : <the call>
+   for the classes and modules K1, ... whose bodies def it. An owner whose
+   definition has not run yet cannot answer the call. The copy is answered for
    the lowering; the call kept is marked (minmax_kept) and left to the
    dispatch. A def at the top level is Object's, below Array's own, and
    asks nothing. -1 leaves the call to the lowering as it stands (no such
@@ -10194,16 +10195,22 @@ static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const ch
     nt_node_set_ref(nt, lowered, "receiver", ast_lvar_read(nt, hn));
     nt_node_set_ref(nt, kept, "receiver", ast_lvar_read(nt, hn));
   }
-  int ary = nt_new_node(nt, "ConstantReadNode");
-  nt_node_set_str(nt, ary, "name", "Array");
-  int cond = ast_call_args(nt, held ? ast_lvar_write(nt, hn, recv) : nt_clone_subtree(nt, recv), "is_a?", &ary, 1);
+  int enumerable = nt_new_node(nt, "ConstantReadNode");
+  nt_node_set_str(nt, enumerable, "name", "Enumerable");
+  int cond = ast_call_args(nt, held ? ast_lvar_write(nt, hn, recv) : nt_clone_subtree(nt, recv), "is_a?", &enumerable, 1);
   for (int k = 0; k < no; k++) {
     int kc = nt_clone_subtree(nt, owners[k]);
     int rd = held ? ast_lvar_read(nt, hn) : nt_clone_subtree(nt, recv);
     int not = ast_call(nt, ast_call_args(nt, rd, "is_a?", &kc, 1), "!", -1);
+    int defined = nt_new_node(nt, "DefinedNode");
+    nt_node_set_ref(nt, defined, "value", nt_clone_subtree(nt, owners[k]));
+    int absent = ast_call(nt, defined, "!", -1);
+    int outside = nt_new_node(nt, "OrNode");
+    nt_node_set_ref(nt, outside, "left", absent);
+    nt_node_set_ref(nt, outside, "right", not);
     int both = nt_new_node(nt, "AndNode");
     nt_node_set_ref(nt, both, "left", cond);
-    nt_node_set_ref(nt, both, "right", not);
+    nt_node_set_ref(nt, both, "right", outside);
     cond = both;
   }
   int then = nt_new_node(nt, "StatementsNode"), other = nt_new_node(nt, "StatementsNode");
@@ -15194,7 +15201,8 @@ static int rewrite_poly_to_h_block(Compiler *c, int id, NodeTable *nt, const cha
   int trecv = nt_ref(nt, id, "receiver");
   if (trecv < 0) return 0;
   for (int ci = 0; ci < c->nclasses; ci++)
-    if (call_target(c, id, ci, "to_h", CT_OWN, NULL) >= 0) return 0;
+    if (call_target(c, id, ci, "to_h", CT_OWN, NULL) >= 0 &&
+        (is_builtin_reopen(c->classes[ci].name) || an_class_can_be_reached(c, ci))) return 0;
   if (infer_type(c, trecv) != TY_POLY) return 0;
   if (enum_stream_split(c, id)) return 1;
   /* A Hash's to_h yields the key and the value as two values, where its

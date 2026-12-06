@@ -1557,6 +1557,10 @@ void poly_specials0(Compiler *c, int id, const char *name, PolySpecials0 *s) {
   for (int ki = 0; ki < npc0; ki++) {
     if (blk0 && c->classes[pc0[ki].cls].is_native_class) sp0_native = 1;
     int k = pc0[ki].cls;
+    /* A block call goes through this switch only if the generated switch
+       can actually call the class. Otherwise its builtin block emitter
+       must receive the block. */
+    if (blk0 && !c->classes[k].instantiated && !class_is_prim_reopen(c, k)) continue;
     /* comp_poly_arm_defines: a native class counts only through its
        declared bindings (#4504) -- its Ruby-side defs get no arm in the
        BLOCKLESS switch below. A block-carrying call is different: the
@@ -1573,8 +1577,8 @@ void poly_specials0(Compiler *c, int id, const char *name, PolySpecials0 *s) {
        a class no reachable code constructs gets no arm, so it must not
        decide the root either. A dead FFI wrapper's Vector2 counted as a
        calling arm, and every `x` read of a Struct field paid a root push
-       and pop for an arm that could not run (#4460). ncand keeps every
-       candidate, as the choice to emit a dispatch at all always has. */
+       and pop for an arm that could not run (#4460). A blockless call
+       still counts every candidate when choosing whether to dispatch. */
     if (is_call && (c->classes[k].instantiated || class_is_prim_reopen(c, k))) ncall_arm++;
   }
   if (sp0_memo && npc0 > 0 && !sp0_native) sp0_store(c, name, blk0, ncand, ncall_arm);
