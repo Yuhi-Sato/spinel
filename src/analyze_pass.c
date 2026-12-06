@@ -14415,6 +14415,20 @@ static void widen_boxed_arg_by_sources(Compiler *c, Scope *m, LocalVar *p, const
     for (int k = from; k < to; k++) widen_boxed_for_stored_arg(c, anode, argv[k], changed, any);
 }
 
+/* A yielded argument can remain untyped through convergence. Its local will
+   hold a boxed Ruby value. A concrete type supplied at another call site
+   must not force that value through the concrete argument conversion. */
+static LocalVar *untyped_block_argument(Compiler *c, int arg) {
+  if (nt_kind(c->nt, arg) != NK_LocalVariableReadNode) return NULL;
+  const char *name = nt_str(c->nt, arg, "name");
+  Scope *sc = comp_scope_of(c, arg);
+  if (!name || !sc) return NULL;
+  int si = (int)(sc - c->scopes);
+  for (int e = bp_ix_first(c, name, si); e >= 0; e = bp_ix.next[e])
+    if (bp_ix.scope[e] == si && sp_streq(bp_ix.name[e], name)) return scope_local(sc, name);
+  return NULL;
+}
+
 static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, int argc) {
   if (mi < 0) return 0;
   const NodeTable *nt = c->nt;
@@ -14540,6 +14554,15 @@ static int bind_args_params(Compiler *c, int call_id, int mi, const int *argv, i
       continue;
     }
     TyKind at = infer_type(c, anode);
+    if (at == TY_UNKNOWN && c->an.final_bind_pass) {
+      LocalVar *block_arg = untyped_block_argument(c, anode);
+      if (block_arg && block_arg->type == TY_UNKNOWN) {
+        block_arg->is_block_param = 1;
+        lv_set_type(block_arg, TY_POLY);
+        at = TY_POLY;
+        changed = 1;
+      }
+    }
     /* Post-convergence backstop only: an empty array-literal arg fills a
        parameter that no other call site typed, as an (empty) poly array so
        the callee's array methods dispatch. Never during the fixpoint -- a
