@@ -1864,7 +1864,12 @@ sp_PolyPolyHash *sp_poly_hash_merge(sp_RbVal a, sp_RbVal b)
     switch (a.cls_id) {
       case SP_BUILTIN_STR_POLY_HASH: has_dproc = ((sp_StrPolyHash *)a.v.p)->dproc != NULL; break;
       case SP_BUILTIN_SYM_POLY_HASH: has_dproc = ((sp_SymPolyHash *)a.v.p)->dproc != NULL; break;
-      case SP_BUILTIN_POLY_POLY_HASH: has_dproc = ((sp_PolyPolyHash *)a.v.p)->dproc != NULL; break;
+      case SP_BUILTIN_POLY_POLY_HASH: {
+        sp_PolyPolyHash *h = (sp_PolyPolyHash *)a.v.p;
+        r->dproc = h->dproc;
+        r->dproc_self = h->dproc_self;
+        break;
+      }
       default: break;
     }
     if (has_dproc) {
@@ -8240,8 +8245,7 @@ sp_RbVal sp_poly_hash_shift(sp_RbVal v) {
 sp_RbVal sp_poly_hash_replace(sp_RbVal recv, sp_RbVal src, int keep_default) {
   SP_GC_ROOT_RBVAL(recv); SP_GC_ROOT_RBVAL(src);
   if (sp_gc_is_frozen(recv.v.p)) sp_raise_frozen_hash_at(recv.v.p, recv.cls_id);
-  if (src.tag != SP_TAG_OBJ || !sp_poly_is_hash_kind(src.cls_id))
-    sp_raise_cls("TypeError", sp_sprintf("no implicit conversion of %s into Hash", sp_convert_src_name(src)));
+  src = sp_poly_hash_merge_arg(src);
   if (recv.v.p == src.v.p) return recv;
   sp_PolyPolyHash *work = sp_poly_as_pp_hash(src, "replace");
   SP_GC_ROOT(work);

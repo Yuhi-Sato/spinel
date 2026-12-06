@@ -6284,6 +6284,12 @@ static int dyn_arm_boxed_local(Compiler *c, int id) {
   return lv && lv->type == TY_POLY;
 }
 
+TyKind hash_replace_source_kind(Compiler *c, TyKind type) {
+  if (!ty_is_object(type)) return type;
+  int ci = ty_object_class(type);
+  return comp_ary_is_hash(c, ci) ? comp_ary_kind(c, ci) : TY_POLY;
+}
+
 static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb, int *fb, IvarWriteIndex ivw_ix) {
   int changed = 0, any = 0;
   if (++vk_round == 0) vk_round = 1;
@@ -6465,12 +6471,7 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
            replace and may change the key type). Differing variants widen the
            local to the universally-boxed PolyPoly hash, and so does a boxed
            other, which holds whichever variant the value really is. */
-        TyKind ot = infer_type(c, argv[0]);
-        /* another Hash subclass instance holds its class's Hash */
-        if (ty_is_object(ot) && comp_ary_is_hash(c, ty_object_class(ot))) {
-          ot = comp_ary_kind(c, ty_object_class(ot));
-          if (ot == TY_UNKNOWN) continue;
-        }
+        TyKind ot = hash_replace_source_kind(c, infer_type(c, argv[0]));
         if (recv < 0 || (!ty_is_hash(ot) && ot != TY_POLY)) continue;
         /* `(f; h).replace(o)` replaces h's contents (store_recv_target) */
         recv = store_recv_target(c, recv);
@@ -14875,11 +14876,30 @@ static int bind_data_new_kwrest(Compiler *c, int call_id, int imi, int dk) {
 
 static int bind_zsuper_params(Compiler *c, int id, Scope *s, Scope *pm);
 
+/* A Hash method replacing self can receive a Hash of any layout. Build
+   the caller's Hash with room for the replacement's keys and default. */
+static int widen_replaced_hash_self(Compiler *c, int id, int mi) {
+  if (mi < 0 || c->scopes[mi].is_cmethod || c->scopes[mi].class_id < 0 ||
+      c->scopes[mi].class_id != comp_core_class(c, CORE_HASH)) return 0;
+  int recv = nt_ref(c->nt, id, "receiver");
+  TyKind rt = recv >= 0 ? infer_type(c, recv) : TY_UNKNOWN;
+  if (!ty_is_hash(rt) || rt == TY_POLY_POLY_HASH) return 0;
+  for (int n = comp_scall_first(c, mi); n >= 0; n = comp_scall_next(c, n)) {
+    const char *name = nt_str(c->nt, n, "name");
+    int r = nt_ref(c->nt, n, "receiver");
+    if (name && sp_streq(name, "replace") && (r < 0 || nt_kind(c->nt, r) == NK_SelfNode) &&
+        !ie_rebound_node(c, n) && an_reopen_owner(c, n, CORE_HASH) < 0)
+      return widen_arg_hash(c, recv);
+  }
+  return 0;
+}
+
 int bind_call_params(Compiler *c, int call_id, int mi) {
   int args = mi >= 0 ? nt_ref(c->nt, call_id, "arguments") : -1;
   int argc = 0;
   const int *argv = args >= 0 ? nt_arr(c->nt, args, "arguments", &argc) : NULL;
-  return bind_args_params(c, call_id, mi, argv, argc);
+  int changed = widen_replaced_hash_self(c, call_id, mi);
+  return changed | bind_args_params(c, call_id, mi, argv, argc);
 }
 
 /* A newly observed protocol edge must not narrow an unknown operand:

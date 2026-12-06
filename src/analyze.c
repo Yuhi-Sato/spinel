@@ -1780,7 +1780,7 @@ void compute_reachable(Compiler *c, int typed) {
                ((is_format_alias(nm) || is_printf_name(nm) ||
                  (sp_streq(nm, "%") && format_recv_maybe_string(c, id, typed))) &&
                 SN_FIRST("to_f") >= 0)) has_kflt = 1;
-      else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "Hash")) has_hmerge = 1;
+      else if (sp_streq(nm, "merge") || sp_streq(nm, "merge!") || sp_streq(nm, "update") || sp_streq(nm, "replace") || sp_streq(nm, "Hash")) has_hmerge = 1;
       else if (sp_streq(nm, "try_convert")) has_tryconv = 1;
     }
     /* a Numeric of the program's own converts through its #to_f wherever a
@@ -25898,6 +25898,7 @@ static int mark_empty_hash_key_ctx(Compiler *c) {
     TyKind mval = TY_UNKNOWN;
     if (merging) {
       if (nt_ref(nt, id, "block") >= 0 || an != 1 || nt_kind(nt, av[0]) == NK_SplatNode) continue;
+      if (sp_streq(kon, "replace")) kt = hash_replace_source_kind(c, kt);
       if (kt == TY_POLY) mval = TY_POLY;
       else if (ty_is_hash(kt)) { mval = ty_hash_val(kt); kt = ty_hash_key(kt); }
       else continue;
