@@ -193,7 +193,7 @@ static void pa_arm_text(Compiler *c, const PolyArm *a, char *out, size_t n) {
                                      "io-rewind", "io-puts", "io-zero", "reduce", "int-chr", "str-transform",
                                      "split", "enum-proc", "synchronize", "callable", "class-members",
                                      "len-cases", "clear", "empty-cases", "compare_by_identity?",
-                                     "default exc-gated", "default enum-each", "default to_s", "default case-conv", "default numeric",
+                                     "default exc-gated", "default instance_eval", "default enum-each", "default to_s", "default case-conv", "default numeric",
                                      "default digits", "default array-transform", "default predicate",
                                      "default to_i/to_f", "default any?/none?", "default to_h", "default display",
                                      "default hash",
@@ -2307,7 +2307,8 @@ int emit_poly_dispatch_block(Compiler *c, int id, const char *name, int zero_arg
     }
     /* The builtin and Enumerable fallback can use a zero-arg call's block
        even when every user arm ignores it. Stage the same Proc for both. */
-    if (zero_arg && blk_tmp < 0 && poly_blk_prearm_name(name))
+    if (zero_arg && blk_tmp < 0 && (poly_blk_prearm_name(name) ||
+        (sp_streq(name, "instance_eval") && nt_int(nt, id, "ie_usite", 0))))
       blk_tmp = hoist_dispatch_blk_proc(c, id, cblk);
   }
   if (callable_shape) blk_tmp = callable_prearm_blk(c, id, name, blk_tmp);
@@ -2593,10 +2594,19 @@ void emit_poly_cases0(Compiler *c, int id, int recv, const char *name, const Pol
    first that applies, then the named builtin cases a user class's name
    would otherwise take from a builtin receiver. Answers obj_default_done. */
 int emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const PolySpecials0 *ps,
-                        TyKind ret, int tv, int tr, int obj_default_done, Buf *b) {
+                        TyKind ret, int tv, int tr, int block_tmp, int obj_default_done, Buf *b) {
   const NodeTable *nt = c->nt;
   int argc = 0, is_pred = ps->pred;
   (void)recv;
+  if (!obj_default_done && block_tmp >= 0 && nt_int(nt, id, "ie_usite", 0) && sp_streq(name, "instance_eval")) {
+    if (g_plan_check) pa_observe(PA_BUILTIN, PA_KEY_BUILTIN + PB_D_PROC_EVAL, -1, TY_UNKNOWN, PC_SAME);
+    char call[128];
+    snprintf(call, sizeof call, "sp_penum_call1(sp_ie_bind(_t%d, _t%d), _t%d)", block_tmp, tv, tv);
+    buf_printf(b, " default: if (!_t%d) sp_raise_cls(\"ArgumentError\", \"wrong number of arguments (given 0, expected 1..3)\"); _t%d = ", block_tmp, tr);
+    if (ret == TY_POLY) buf_puts(b, call); else emit_unbox_text(c, ret, call, b);
+    buf_puts(b, "; break;");
+    obj_default_done = 1;
+  }
   /* a class-gated reader on an exception exc_user_method_name boxed for its
      program classes: any other exception reads it through the runtime's
      gated accessor, whose own NoMethodError answers a class off the gate

@@ -11997,7 +11997,7 @@ int emit_poly_method_dispatch(Compiler *c, int id, Buf *b) {
       if (g_plan_check) pa_resume(pa_frame0);
       int obj_default_done = emit_poly_obj_default0(c, id, name, argc, ret, tv, tr, &blk_tmp0, b);
       if (g_plan_check) pa_resume(pa_frame0);
-      obj_default_done = emit_poly_defaults0(c, id, recv, name, &ps, ret, tv, tr, obj_default_done, b);
+      obj_default_done = emit_poly_defaults0(c, id, recv, name, &ps, ret, tv, tr, blk_tmp0, obj_default_done, b);
       if (g_plan_check) pa_resume(pa_frame0);
       emit_poly_last_default(c, id, recv, name, 0, NULL, NULL, NULL, NULL, ret, tv, tr, obj_default_done, b);
       g_cls_tag_skip = sv_csd0;

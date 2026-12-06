@@ -177,7 +177,7 @@ void emit_poly_enum_for(Compiler *c, const char *val, Buf *b);
 void emit_poly_cases0(Compiler *c, int id, int recv, const char *name, const PolySpecials0 *ps,
                       TyKind ret, int tv, int tr, Buf *b);
 int  emit_poly_defaults0(Compiler *c, int id, int recv, const char *name, const PolySpecials0 *ps,
-                         TyKind ret, int tv, int tr, int obj_default_done, Buf *b);
+                         TyKind ret, int tv, int tr, int block_tmp, int obj_default_done, Buf *b);
 int  poly_cls_value_cands(Compiler *c, int id, const char *name, int argc, const PolyArgs *A, int diag,
                           int *ccls8, int *cmi8, char (*cexp8)[600], int *wants_blk);
 int  poly_key_cls0(Compiler *c, int call, const char *name, int argc, int kwh, int pos_argc, int splat_a);
