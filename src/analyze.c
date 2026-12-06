@@ -5813,8 +5813,7 @@ static int ie_param_literals(Compiler *c, int blk, int cls) {
    parameter. No one class is the proc's self there, so no literal is marked
    to run on one (ie_param_literals marks for a class), and the site binds
    the receiver at run time as a builtin's does) */
-static int ie_builtin_recv(Compiler *c, int recv) {
-  TyKind t = infer_type(c, recv);
+static int ie_builtin_recv_type(TyKind t) {
   return t != TY_UNKNOWN && t != TY_VOID && !ty_is_object(t);
 }
 
@@ -5833,15 +5832,19 @@ static int ie_untraced_site(Compiler *c, int id) {
     int recv = nt_ref(nt, id, "receiver");
     /* A builtin receiver has no program-class layout for the typed splice.
        Its method's own block uses the same boxed self as a class value. */
-    if (sc && sc->blk_param && sp_streq(sc->blk_param, pn))
-      return ie_builtin_recv(c, recv) ||
-             (nt_kind(nt, recv) == NK_SelfNode && sc->class_id >= 0 &&
-              is_builtin_reopen(c->classes[sc->class_id].name));
-    if (ie_block_body(c, blk) >= 0) return ie_builtin_recv(c, recv);
+    if (sc && sc->blk_param && sp_streq(sc->blk_param, pn)) {
+      /* A boxed receiver may still be a program class whose forwarded
+         literal has a traced self. Keep that splice for the class. */
+      if (nt_kind(nt, recv) == NK_SelfNode && sc->class_id >= 0 &&
+          is_builtin_reopen(c->classes[sc->class_id].name)) return 1;
+      TyKind rt = infer_type(c, recv);
+      return rt != TY_POLY && ie_builtin_recv_type(rt);
+    }
+    if (ie_block_body(c, blk) >= 0) return ie_builtin_recv_type(infer_type(c, recv));
     static const char *const lists[] = { "requireds", "optionals", "keywords" };
     for (int l = 0; l < 3 && params >= 0; l++) {
       int n = 0; const int *ps = nt_arr(nt, params, lists[l], &n);
-      for (int i = 0; i < n; i++) if (sp_streq(nt_str(nt, ps[i], "name"), pn)) return ie_builtin_recv(c, recv);
+      for (int i = 0; i < n; i++) if (sp_streq(nt_str(nt, ps[i], "name"), pn)) return ie_builtin_recv_type(infer_type(c, recv));
     }
     return 1;
   }
