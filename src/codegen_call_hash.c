@@ -545,15 +545,10 @@ int emit_op_hash_rehash(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
-/* replace(other). An argument of the receiver's own variant is copied in
-   place. Replace with a DIFFERENT hash variant: the receiver slot has
-   widened to the universal PolyPoly hash (see infer), so it takes the boxed
-   other's entries (sp_poly_hash_replace) -- never the raw-pointer mispatch
-   that used to hang inspect (#2374). Either way the other's default value
-   and default proc come with its entries, as in CRuby
-   (`Hash.new(1).replace(b: 2).default` is nil); they stayed the receiver's.
-   A lowered bang transform keeps the receiver's defaults instead.
-   Any other argument is left to the arms after the lookup. */
+/* replace(other) copies a Hash into the receiver, including its default
+   value and proc. A lowered bang transform keeps the receiver's defaults.
+   Evaluate both operands before testing frozen. Converting the source
+   through #to_hash is part of replace itself and follows that check. */
 int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
   int recv = x->recv;
   TyKind rt = x->rt;
@@ -565,27 +560,31 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
   Buf eb; memset(&eb, 0, sizeof eb);
   /* an object answering #to_hash converts through it, at the call's turn
      (after the frozen check): the Hash it answers is the source */
-  TyKind cvk = TY_UNKNOWN;
-  int dyn = 0;
-  Buf cv; memset(&cv, 0, sizeof cv);
-  { TyKind a0 = repr_of(c, argv[0]).as_ty; int cdef = -1;
-    if (ty_is_object(a0) && !comp_ary_is_hash(c, ty_object_class(a0)) &&
-        (cvk = obj_container_conv(c, argv[0], a0, "to_hash", &cdef)) != TY_UNKNOWN)
-      emit_obj_container_conv(c, argv[0], cdef, "to_hash", &cv);
-    /* a #to_hash whose answer is boxed converts at run time, as a boxed source does */
-    else if (ty_is_object(a0) && !comp_ary_is_hash(c, ty_object_class(a0))) {
-      int hmi = cplan_implied_target(c, ic_operand_host(c, argv[0]), argv[0], ty_object_class(a0), "to_hash", CIT_TABLE, NULL);
-      dyn = hmi >= 0 && c->scopes[hmi].nrequired == 0 && c->scopes[hmi].rest_idx < 0; } }
-  int same = cvk != TY_UNKNOWN ? cvk == rt : repr_hash_is(repr_of(c, argv[0]), ty_hash_key(rt), ty_hash_val(rt));
-  int empty = !same && cvk == TY_UNKNOWN && emit_empty_literal_as(c, argv[0], rt, &eb);
+  Repr source = repr_of(c, argv[0]);
+  int cdef = -1;
+  int convert = rt != TY_POLY_POLY_HASH && ty_is_object(source.as_ty) &&
+                !comp_ary_is_hash(c, ty_object_class(source.as_ty)) &&
+                obj_container_conv(c, argv[0], source.as_ty, "to_hash", &cdef) == rt;
+  int same = convert || repr_hash_is(source, ty_hash_key(rt), ty_hash_val(rt));
+  int empty = !same && emit_empty_literal_as(c, argv[0], rt, &eb);
   if (same || empty) {
     int trp = ++g_tmp, to = ++g_tmp;
+    int arg = convert ? ++g_tmp : to;
+    TyKind arg_type = convert ? source.as_ty : rt;
     buf_printf(b, "({ %s _t%d = ", c_type_name(rt), trp); emit_expr(c, recv, b);
-    buf_printf(b, "; if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", trp, trp, hash_box_cls(rt));   /* (#3001) */
-    buf_printf(b, " SP_GC_ROOT(_t%d); %s _t%d = ", trp, c_type_name(rt), to);
-    if (empty) buf_puts(b, eb.p); else if (cvk != TY_UNKNOWN) buf_puts(b, cv.p ? cv.p : "NULL"); else emit_expr(c, argv[0], b);
-    free(eb.p); free(cv.p);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); sp_%sHash_replace(_t%d, _t%d);", to, hn, trp, to);
+    buf_printf(b, "; SP_GC_ROOT(_t%d); ", trp);
+    emit_ctype(c, arg_type, b); buf_printf(b, " _t%d = ", arg);
+    if (empty) buf_puts(b, eb.p); else emit_expr(c, argv[0], b);
+    free(eb.p);
+    buf_puts(b, "; "); emit_gc_root_tmp_refs(c, arg_type, arg, b);
+    buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", trp, trp, hash_box_cls(rt));
+    if (convert) {
+      char argname[32]; snprintf(argname, sizeof argname, "_t%d", arg);
+      buf_printf(b, " %s _t%d = ", c_type_name(rt), to);
+      emit_staged_obj_container_conv(c, argv[0], cdef, "to_hash", source.kind == RK_VOBJ, argname, b);
+      buf_printf(b, "; SP_GC_ROOT(_t%d);", to);
+    }
+    buf_printf(b, " sp_%sHash_replace(_t%d, _t%d);", hn, trp, to);
     if (!keep_default) {
       buf_printf(b, " if (_t%d && _t%d) { sp_gc_wb((void *)_t%d); _t%d->default_v = _t%d->default_v;",
                  trp, to, trp, trp, to);
@@ -599,21 +598,14 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, " _t%d; })", trp);
     return 1;
   }
-  /* any Hash, or a boxed value, which sp_poly_hash_replace checks is one */
-  TyKind ot = repr_of(c, argv[0]).as_ty;
-  if (rt == TY_POLY_POLY_HASH && (cvk != TY_UNKNOWN || dyn || ty_is_hash(ot) || ot == TY_POLY)) {
-    int th = ++g_tmp;
-    buf_printf(b, "({ sp_PolyPolyHash *_t%d = ", th); emit_expr(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); (void)sp_poly_hash_replace(sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH), ", th, th);
-    if (cvk != TY_UNKNOWN) emit_boxed_text(c, cvk, cv.p ? cv.p : "NULL", b);
-    else if (dyn) { buf_puts(b, "sp_kw_splat_conv("); emit_boxed(c, argv[0], b); buf_puts(b, ", 0)"); }
-    else emit_boxed(c, argv[0], b);
-    buf_printf(b, ", %d); _t%d; })", keep_default, th);
-    free(cv.p);
-    return 1;
-  }
-  free(cv.p);
-  return 0;
+  /* The runtime checks the receiver before calling the source's #to_hash.
+     Its writeback preserves the receiver when it has a specialized layout. */
+  int th = ++g_tmp;
+  buf_printf(b, "({ %s _t%d = ", c_type_name(rt), th); emit_expr(c, recv, b);
+  buf_printf(b, "; SP_GC_ROOT(_t%d); (void)sp_poly_hash_replace(sp_box_obj(_t%d, %s), ", th, th, hash_box_cls(rt));
+  emit_boxed(c, argv[0], b);
+  buf_printf(b, ", %d); _t%d; })", keep_default, th);
+  return 1;
 }
 
 /* default=(value) */

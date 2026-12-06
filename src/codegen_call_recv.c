@@ -593,7 +593,7 @@ static void emit_values_at_boxed(const char *an, const char *pe, const char *vg,
 
 /* The direct call of the container conversion obj_container_conv found:
    the compiled #to_ary / #to_hash of the defining class on the operand. */
-static void emit_obj_conv_call(Compiler *c, int op, int def, const char *conv, int by_value, const char *recv, Buf *b) {
+void emit_staged_obj_container_conv(Compiler *c, int op, int def, const char *conv, int by_value, const char *recv, Buf *b) {
   int mi = cplan_implied_target(c, ic_operand_host(c, op), op, def, conv, CIT_TABLE, NULL);
   buf_printf(b, "%s(", mc_method(c, &c->scopes[mi]));
   if (!by_value) buf_printf(b, "(sp_%s *)", c->classes[def].c_name);
@@ -612,10 +612,10 @@ void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, B
     snprintf(rv, sizeof rv, "_t%d", tr);
     buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(%s); SP_GC_ROOT(_t%d); ", c->classes[def].c_name, tr,
                c->classes[def].c_name, r.p ? r.p : "NULL", tr);
-    emit_obj_conv_call(c, node, def, conv, 0, rv, b);
+    emit_staged_obj_container_conv(c, node, def, conv, 0, rv, b);
     buf_puts(b, "; })");
   }
-  else emit_obj_conv_call(c, node, def, conv, byv, r.p ? r.p : "NULL", b);
+  else emit_staged_obj_container_conv(c, node, def, conv, byv, r.p ? r.p : "NULL", b);
   free(r.p);
 }
 
@@ -6958,7 +6958,7 @@ static int emit_hash_merge_misfit(Compiler *c, int id, TyKind rt, Buf *b) {
       if (byv) snprintf(rv, sizeof rv, "*(sp_%s *)_t%d.v.p", c->classes[def].c_name, t0 + i);
       else snprintf(rv, sizeof rv, "_t%d.v.p", t0 + i);
       Buf cb = {0, 0, 0};
-      emit_obj_conv_call(c, argv[i], def, "to_hash", byv, rv, &cb);
+      emit_staged_obj_container_conv(c, argv[i], def, "to_hash", byv, rv, &cb);
       buf_printf(b, "_t%d = ", t0 + i);
       emit_boxed_text(c, c->scopes[hmi].ret, cb.p ? cb.p : "NULL", b);
       buf_puts(b, "; ");
@@ -7278,7 +7278,7 @@ static int emit_hash_merge_general(Compiler *c, int id, int recv, int arg, TyKin
       char av[24]; snprintf(av, sizeof av, "_t%d", ta);
       Buf obj = {0, 0, 0}, cv = {0, 0, 0};
       emit_unbox_text(c, at, av, &obj);
-      emit_obj_conv_call(c, arg, def, "to_hash", comp_ty_value_obj(c, at), obj.p, &cv);
+      emit_staged_obj_container_conv(c, arg, def, "to_hash", comp_ty_value_obj(c, at), obj.p, &cv);
       buf_printf(b, "(_t%d.tag == SP_TAG_NIL ? sp_poly_hash_merge_arg(_t%d) : ", ta, ta);
       emit_boxed_text(c, mk, cv.p, b); buf_puts(b, ")");
       free(obj.p); free(cv.p);
@@ -8054,7 +8054,7 @@ else {
         buf_printf(b, " if (sp_gc_is_frozen(_t%d)) sp_raise_frozen_hash_at(_t%d, %s);", tr, tr, hash_box_cls(rt));   /* (#3001) */
         buf_printf(b, " %s _t%d = ", c_type_name(rt), to);
         if (at != rt) {
-          emit_obj_conv_call(c, argv[0], mdef, "to_hash", byv, ob, b);
+          emit_staged_obj_container_conv(c, argv[0], mdef, "to_hash", byv, ob, b);
           buf_printf(b, "; if (!_t%d) { const char *_cn%d = sp_poly_class_name(", to, to); emit_boxed_text(c, at, ob, b);
           buf_printf(b, "); sp_raise_cls(\"TypeError\", sp_sprintf(\"can't convert %%s to Hash (%%s#to_hash gives NilClass)\", _cn%d, _cn%d)); }"
                         " SP_GC_ROOT(_t%d)", to, to, to);
@@ -8122,7 +8122,7 @@ else {
           /* an object slot may hold nil, which has no #to_hash */
           if (!obv) buf_printf(b, " if (!_t%d) sp_raise_cls(\"TypeError\", \"no implicit conversion of nil into Hash\"); SP_GC_ROOT(_t%d);", tob, tob);
           buf_printf(b, " %s _t%d = ", c_type_name(oht), toh);
-          emit_obj_conv_call(c, argv[0], odef, "to_hash", obv, ob, b);
+          emit_staged_obj_container_conv(c, argv[0], odef, "to_hash", obv, ob, b);
           buf_printf(b, "; if (!_t%d) { const char *_cn%d = sp_poly_class_name(", toh, toh); emit_boxed_text(c, oat, ob, b);
           buf_printf(b, "); sp_raise_cls(\"TypeError\", sp_sprintf(\"can't convert %%s to Hash (%%s#to_hash gives NilClass)\", _cn%d, _cn%d)); }"
                         " SP_GC_ROOT(_t%d);", toh, toh, toh);

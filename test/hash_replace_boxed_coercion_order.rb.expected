@@ -1,0 +1,9 @@
+FrozenError
+[:argument]
+FrozenError
+[:argument]
+true
+{a: 1}
+[:argument, :to_hash]
+FrozenError
+[:hash_argument]
