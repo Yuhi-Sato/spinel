@@ -943,7 +943,13 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
        so resolve the BlockArgumentNode to it (as `inner(&block)` does). */
     if (nt_call_has_block_arg(nt, id)) {
       if (emit_ie_proc(c, id, recv, ie_self_cls, blk, ie_direct ? 0 : ie_tramp, b)) return 1;
-      if (ie_direct && recv >= 0 && nt_int(nt, id, "ie_usite", 0) && emit_ie_untraced(c, id, recv, blk, b)) return 1;
+      if (ie_direct && recv >= 0 && nt_int(nt, id, "ie_usite", 0)) {
+        /* Let the class switch call an override. Its default runs the proc
+           on the boxed receiver for classes that inherit BasicObject's. */
+        if (argc == 0 && sp_streq(name, "instance_eval") && repr_of(c, recv).kind == RK_BOXED &&
+            !g_poly_builtin_arm && poly_recv_defines(c, id, name)) return 0;
+        if (emit_ie_untraced(c, id, recv, blk, b)) return 1;
+      }
       if (ie_direct && recv >= 0 && emit_ie_non_proc_block(c, id, recv, blk, b)) return 1;
       int is_exec = sp_streq(name, "instance_exec");
       if (g_block_id < 0 && ie_direct && recv < 0 && (is_exec || argc == 0) &&

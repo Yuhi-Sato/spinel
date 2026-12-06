@@ -5830,14 +5830,18 @@ static int ie_untraced_site(Compiler *c, int id) {
     const char *pn = nt_str(nt, x, "name");
     int params = sc && sc->def_node >= 0 ? nt_ref(nt, sc->def_node, "parameters") : -1;
     if (!pn) return 0;
-    /* (the method's own block handed on to a class value: its callers'
-       literals run on the class at run time, the forward no trace follows) */
-    if (sc && sc->blk_param && sp_streq(sc->blk_param, pn)) return infer_type(c, nt_ref(nt, id, "receiver")) == TY_CLASS;
-    if (ie_block_body(c, blk) >= 0) return ie_builtin_recv(c, nt_ref(nt, id, "receiver"));
+    int recv = nt_ref(nt, id, "receiver");
+    /* A builtin receiver has no program-class layout for the typed splice.
+       Its method's own block uses the same boxed self as a class value. */
+    if (sc && sc->blk_param && sp_streq(sc->blk_param, pn))
+      return ie_builtin_recv(c, recv) ||
+             (nt_kind(nt, recv) == NK_SelfNode && sc->class_id >= 0 &&
+              is_builtin_reopen(c->classes[sc->class_id].name));
+    if (ie_block_body(c, blk) >= 0) return ie_builtin_recv(c, recv);
     static const char *const lists[] = { "requireds", "optionals", "keywords" };
     for (int l = 0; l < 3 && params >= 0; l++) {
       int n = 0; const int *ps = nt_arr(nt, params, lists[l], &n);
-      for (int i = 0; i < n; i++) if (sp_streq(nt_str(nt, ps[i], "name"), pn)) return ie_builtin_recv(c, nt_ref(nt, id, "receiver"));
+      for (int i = 0; i < n; i++) if (sp_streq(nt_str(nt, ps[i], "name"), pn)) return ie_builtin_recv(c, recv);
     }
     return 1;
   }
@@ -5853,7 +5857,7 @@ static int ie_rself_name_selfish(Compiler *c, const char *nm) {
   for (int i = 0; kn[i]; i++) if (sp_streq(nm, kn[i])) return 1;
   for (int s = 0; s < c->nscopes; s++)
     if (c->scopes[s].name && c->scopes[s].class_id >= 0 && !c->scopes[s].is_cmethod && sp_streq(c->scopes[s].name, nm)) return 1;
-  return comp_name_reader_any(c, nm);
+  return comp_name_reader_any(c, nm) || builtin_instance_name_known(nm);
 }
 
 /* The self_call marker tracks receiver identity through rebinding, rather
