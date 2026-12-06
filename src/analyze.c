@@ -10162,6 +10162,20 @@ static int minmax_if(NodeTable *nt, int pred, int then, int other) {
   }
   return ifn;
 }
+/* A method in a class-builder block assigned to a constant has the assigned
+   constant as its owner, just as a class or module declaration does. */
+static int minmax_owner_const(NodeTable *nt, const int *par, int body) {
+  NodeKind kind = nt_kind(nt, body);
+  if (kind == NK_ClassNode || kind == NK_ModuleNode) return nt_ref(nt, body, "constant_path");
+  if (kind != NK_BlockNode) return -1;
+  int call = par[body];
+  if (call < 0 || nt_kind(nt, call) != NK_CallNode || nt_ref(nt, call, "block") != body) return -1;
+  int recv = nt_ref(nt, call, "receiver"), write = par[call];
+  if (recv < 0 || nt_kind(nt, recv) != NK_ConstantReadNode ||
+      !is_class_builder(nt_str(nt, recv, "name"), nt_str(nt, call, "name")) ||
+      write < 0 || nt_kind(nt, write) != NK_ConstantWriteNode || nt_ref(nt, write, "value") != call) return -1;
+  return ast_const_read(nt, nt_str(nt, write, "name"));
+}
 static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const char *nm) {
   NodeTable *nt = (NodeTable *)c->nt;
   int owners[16], no = 0, any = 0;
@@ -10176,8 +10190,7 @@ static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const ch
            nt_kind(nt, p) != NK_SingletonClassNode && nt_kind(nt, p) != NK_DefNode &&
            nt_kind(nt, p) != NK_BlockNode && nt_kind(nt, p) != NK_LambdaNode) p = par[p];
     if (p < 0) continue;
-    if (nt_kind(nt, p) != NK_ClassNode && nt_kind(nt, p) != NK_ModuleNode) return -2;
-    int cp = nt_ref(nt, p, "constant_path");
+    int cp = minmax_owner_const(nt, par, p);
     if (cp < 0 || no == 16) return -2;
     if (nt_kind(nt, cp) == NK_ConstantReadNode && sp_streq(nt_str(nt, cp, "name"), "Array")) return -2;
     owners[no++] = cp;
@@ -10195,8 +10208,7 @@ static int minmax_n_branch(Compiler *c, LowerCtx *lc, int id, int recv, const ch
     nt_node_set_ref(nt, lowered, "receiver", ast_lvar_read(nt, hn));
     nt_node_set_ref(nt, kept, "receiver", ast_lvar_read(nt, hn));
   }
-  int enumerable = nt_new_node(nt, "ConstantReadNode");
-  nt_node_set_str(nt, enumerable, "name", "Enumerable");
+  int enumerable = ast_const_read(nt, "Enumerable");
   int cond = ast_call_args(nt, held ? ast_lvar_write(nt, hn, recv) : nt_clone_subtree(nt, recv), "is_a?", &enumerable, 1);
   for (int k = 0; k < no; k++) {
     int kc = nt_clone_subtree(nt, owners[k]);

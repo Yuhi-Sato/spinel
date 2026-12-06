@@ -25,3 +25,9 @@ class Unrelated
   def to_h = {}
   def map! = nil
 end
+
+BuiltStats = Class.new do
+  def max(*) = 9
+end
+p [3, 1, 2].max(2) { |left, right| left <=> right }
+p extremes(BuiltStats.new)
