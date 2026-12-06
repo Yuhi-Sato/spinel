@@ -1,0 +1,34 @@
+name: Verify Spinel change
+on: push
+permissions:
+  contents: read
+jobs:
+  gate:
+    if: startsWith(github.ref, 'refs/heads/verify/spinel-dec06-')
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0'
+      - name: Check candidate commit
+        run: |
+          git checkout --detach HEAD^
+          ruby tools/gate.rb check-range HEAD^ HEAD
+      - run: make deps
+      - name: Run full upstream gate
+        shell: bash
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" gate 2>&1 | tee "$RUNNER_TEMP/gate.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-log
+          path: ${{ runner.temp }}/gate.log
+          if-no-files-found: ignore
