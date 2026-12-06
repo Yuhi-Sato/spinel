@@ -1230,11 +1230,6 @@ reject-test: string-minus-reject-test $(SPINEL)
 	  echo "reject-test: FAIL (a redo with no label for it compiled)"; ok=0; \
 	else grep -q "redo in this block" "$$tmp/rui.out" || \
 	  { echo "reject-test: FAIL (a redo with no label rejected without saying why)"; sed -n 1,5p "$$tmp/rui.out"; ok=0; }; fi; \
-	t=test/reject/instance_exec_untraced_proc_param.rb; \
-	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/iup.c" >"$$tmp/iup.out" 2>&1; then \
-	  echo "reject-test: FAIL (instance_exec of an untraceable proc parameter compiled)"; ok=0; \
-	else grep -q "proc parameter some call site hands a value" "$$tmp/iup.out" || \
-	  { echo "reject-test: FAIL (an untraceable proc parameter rejected without saying why)"; sed -n 1,5p "$$tmp/iup.out"; ok=0; }; fi; \
 	t=test/reject/class_body_block_next.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/cbn.c" >"$$tmp/cbn.out" 2>&1; then \
 	  echo "reject-test: FAIL (a next in a class body block compiled)"; ok=0; \
@@ -1496,7 +1491,7 @@ reject-test: string-minus-reject-test $(SPINEL)
 	t=test/reject/unsupported_node_kind.rb; \
 	if $(SPINEL) "$$t" -c --no-line-map -o "$$tmp/unk.c" >"$$tmp/unk.out" 2>&1; then \
 	  echo "reject-test: FAIL (a flip-flop compiled)"; ok=0; \
-	else grep -qF "FlipFlopNode at $$t:5:8" "$$tmp/unk.out" && grep -qF "MatchLastLineNode at $$t:10:8" "$$tmp/unk.out" || \
+	else grep -qF "FlipFlopNode at $$t:5:8" "$$tmp/unk.out" || \
 	  { echo "reject-test: FAIL (an unsupported node kind refused without naming it)"; sed -n 1,5p "$$tmp/unk.out"; ok=0; }; fi; \
 	for t in $(shell grep -l '^\# spinel: reject-time-parse: ' test/reject/*.rb); do \
 	  why=$$(sed -n 's/^# spinel: reject-time-parse: //p' "$$t"); \

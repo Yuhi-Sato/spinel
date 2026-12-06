@@ -1652,12 +1652,6 @@ spinel: 1 refusal, nothing written
 == test/reject/instance_exec_refusal_moved_scope.rb [promote] rc=1
 spinel: test/reject/instance_exec_refusal_moved_scope.rb:15: ObjectSpace is not supported by AOT compilation: there is no class-keyed allocation registry to walk -- the GC tracks bytes, not a live-object index (see docs/limitations.md)
 spinel: 1 refusal, nothing written
-== test/reject/instance_exec_untraced_proc_param.rb [default] rc=1
-spinel: test/reject/instance_exec_untraced_proc_param.rb:8: instance_exec/instance_eval of a proc parameter some call site hands a value spinel cannot trace to a proc literal
-spinel: 1 refusal, nothing written
-== test/reject/instance_exec_untraced_proc_param.rb [promote] rc=1
-spinel: test/reject/instance_exec_untraced_proc_param.rb:8: instance_exec/instance_eval of a proc parameter some call site hands a value spinel cannot trace to a proc literal
-spinel: 1 refusal, nothing written
 == test/reject/io_gets_last_line_mixed_receiver.rb [default] rc=1
 spinel: test/reject/io_gets_last_line_mixed_receiver.rb:9: IO#gets or IO#readline (or StringIO's) in a method that reads $_: this call does not set $_ here (its receiver may also be a class with a gets of its own), so $_ would not be the line just read. Keep the line in a variable instead
 == test/reject/io_gets_last_line_mixed_receiver.rb [promote] rc=1
@@ -2116,6 +2110,22 @@ spinel: 1 refusal, nothing written
 spinel: test/reject/reinit_bound_subclass_initialize.rb:8: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
 == test/reject/reinit_bound_subclass_initialize.rb [promote] rc=1
 spinel: test/reject/reinit_bound_subclass_initialize.rb:8: a method calls initialize on an object whose class's initialize uses super, yield or block_given?, so the call cannot run it as a plain method here. Move the shared code to a method of its own and call that from both.
+== test/reject/remove_runtime_name_builtin_behind.rb [default] rc=1
+spinel: test/reject/remove_runtime_name_builtin_behind.rb:4: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
+== test/reject/remove_runtime_name_builtin_behind.rb [promote] rc=1
+spinel: test/reject/remove_runtime_name_builtin_behind.rb:4: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
+== test/reject/remove_runtime_name_hook.rb [default] rc=1
+spinel: test/reject/remove_runtime_name_hook.rb:5: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
+== test/reject/remove_runtime_name_hook.rb [promote] rc=1
+spinel: test/reject/remove_runtime_name_hook.rb:5: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
+== test/reject/remove_runtime_name_module_behind.rb [default] rc=1
+spinel: test/reject/remove_runtime_name_module_behind.rb:9: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
+== test/reject/remove_runtime_name_module_behind.rb [promote] rc=1
+spinel: test/reject/remove_runtime_name_module_behind.rb:9: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
+== test/reject/remove_runtime_name_visibility.rb [default] rc=1
+spinel: test/reject/remove_runtime_name_visibility.rb:9: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
+== test/reject/remove_runtime_name_visibility.rb [promote] rc=1
+spinel: test/reject/remove_runtime_name_visibility.rb:9: Module#remove_method is supported as a statement of a class or module body; one in a block, a method or on a class held in a value is not yet (see docs/limitations.md)
 == test/reject/reopened_exception_self_new_explicit_super.rb [default] rc=1
 spinel: test/reject/reopened_exception_self_new_explicit_super.rb:4: unsupported super in `self.new` of a Struct, Data, exception or native class: node N (SuperNode)
 spinel: test/reject/reopened_exception_self_new_explicit_super.rb:6: warning: Exception#message is not supported (raises NotImplementedError when reached)
@@ -2732,16 +2742,50 @@ spinel: 1 refusal, nothing written
 == test/reject/typed_array_include_user_eq.rb [promote] rc=1
 spinel: test/reject/typed_array_include_user_eq.rb:7: Array#include? of a user object defining == in a typed Array
 spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_attr.rb [default] rc=1
+spinel: test/reject/undef_runtime_name_attr.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_attr.rb [promote] rc=1
+spinel: test/reject/undef_runtime_name_attr.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_builtin.rb [default] rc=1
+spinel: test/reject/undef_runtime_name_builtin.rb:4: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_builtin.rb [promote] rc=1
+spinel: test/reject/undef_runtime_name_builtin.rb:4: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_computed.rb [default] rc=1
+spinel: test/reject/undef_runtime_name_computed.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_computed.rb [promote] rc=1
+spinel: test/reject/undef_runtime_name_computed.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_method_capture.rb [default] rc=1
+spinel: test/reject/undef_runtime_name_method_capture.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_method_capture.rb [promote] rc=1
+spinel: test/reject/undef_runtime_name_method_capture.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_method_missing.rb [default] rc=1
+spinel: test/reject/undef_runtime_name_method_missing.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_method_missing.rb [promote] rc=1
+spinel: test/reject/undef_runtime_name_method_missing.rb:5: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_module_method.rb [default] rc=1
+spinel: test/reject/undef_runtime_name_module_method.rb:10: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
+== test/reject/undef_runtime_name_module_method.rb [promote] rc=1
+spinel: test/reject/undef_runtime_name_module_method.rb:10: Module#undef_method is not supported by AOT compilation: methods are resolved statically and compiled to direct C calls, so there is no runtime method table to undefine an entry in (see docs/limitations.md)
+spinel: 1 refusal, nothing written
 == test/reject/unsupported_node_kind.rb [default] rc=1
 spinel: test/reject/unsupported_node_kind.rb:10: warning: regex literal in condition
 spinel: test/reject/unsupported_node_kind.rb:5: unsupported condition (non-bool): FlipFlopNode at test/reject/unsupported_node_kind.rb:5:8
-spinel: test/reject/unsupported_node_kind.rb:10: unsupported condition (non-bool): MatchLastLineNode at test/reject/unsupported_node_kind.rb:10:8
-spinel: 2 refusals, nothing written
+spinel: 1 refusal, nothing written
 == test/reject/unsupported_node_kind.rb [promote] rc=1
 spinel: test/reject/unsupported_node_kind.rb:10: warning: regex literal in condition
 spinel: test/reject/unsupported_node_kind.rb:5: unsupported condition (non-bool): FlipFlopNode at test/reject/unsupported_node_kind.rb:5:8
-spinel: test/reject/unsupported_node_kind.rb:10: unsupported condition (non-bool): MatchLastLineNode at test/reject/unsupported_node_kind.rb:10:8
-spinel: 2 refusals, nothing written
+spinel: 1 refusal, nothing written
 == test/reject/writer_hold_when_split_declines.rb [default] rc=1
 spinel: test/reject/writer_hold_when_split_declines.rb:75: undefined method 'title' for a Class: no class in the program defines a class method 'title' (NoMethodError)
 spinel: 1 refusal, nothing written

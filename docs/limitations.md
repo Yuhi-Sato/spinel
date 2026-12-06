@@ -849,6 +849,34 @@ the member:
   `method_defined?`, and `instance_methods` observe the change. Forms targeting
   modules, `method_missing` / hook / captured / builtin-only / plain `attr_*` /
   `super`-ed methods, or whose return value is read remain refused.
+  `undef_method(name)` in a class method on self (a module's method an
+  `extend` copies in too) with a name the run gives undefines it in the class
+  the call runs on: a call of the method there and below (direct, with a
+  block, by `send`, `&:name` or `super`) raises NoMethodError,
+  `respond_to?`, `method_defined?` and its kin and `instance_methods` answer
+  without it, a subclass's own definition still answers, and a name no
+  method has raises NameError. The names it may give are the ones the
+  program's literals spell and its methods' own names; a name no literal
+  spells (an interpolation, a method's result) refuses the undef. It is also
+  refused where one of those names, on the class or a class below it, is a
+  method that is not an instance method of a class whose objects are
+  references (a module's, a value class's, a reopened builtin's, a builtin's,
+  an `attr_*`), where the program has a `method_missing`, or where the
+  program names the method to `method`, `instance_method`, `alias_method`,
+  `remove_method`, `define_method` or `try`, or to `respond_to?` and its kin
+  on a receiver that is not a plain variable, constant or self, or lists an
+  object's methods (`methods`); the call returns nil, not the class.
+  `remove_method(name)` of the same shape (a module's method an `extend`
+  copies in too) removes the class's own method of the name: a call of it
+  reaches the method behind it, with the arguments it was given, or raises
+  NoMethodError where none is there, the reflective calls answer as the
+  class's methods now are, and a name the class has no method of (or one an
+  undef or a remove already took away) raises NameError. Besides the shapes
+  refused for the undef, it is refused where a method it may remove has a
+  method behind it that is not an instance method of a class whose objects
+  are references (a builtin's, a module's), takes other C types, another
+  visibility, optional, keyword or block arguments, or yields, or where the
+  program has a `method_removed`; the call returns nil, not the class.
 - **`String#then` / `#yield_self` with a callable block** -- a non-literal
   `&proc` is refused in both builds: the builtin emitter cannot invoke it while
   preserving its returned String's identity. Use a literal block. Literal blocks,

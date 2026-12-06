@@ -388,8 +388,10 @@ int call_ignored_block_drops(Compiler *c, int id) {
   if (nt_kind(nt, id) != NK_CallNode) return 0;
   const char *name = nt_str(nt, id, "name");
   int recv = nt_ref(nt, id, "receiver"), blk = nt_ref(nt, id, "block");
-  if (recv < 0 || blk < 0 || nt_kind(nt, blk) != NK_BlockArgumentNode || !builtin_read_ignores_block(name)) return 0;
-  int bx = nt_ref(nt, blk, "expression");
+  if (recv < 0 || blk < 0 || !builtin_read_ignores_block(name)) return 0;
+  /* (a block written at the call is never run by such a reader) */
+  if (nt_kind(nt, blk) != NK_BlockArgumentNode && nt_kind(nt, blk) != NK_BlockNode) return 0;
+  int bx = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
   if (bx >= 0 && nt_kind(nt, bx) != NK_LocalVariableReadNode && nt_kind(nt, bx) != NK_NilNode) return 0;
   /* (a local of another type converts by its to_proc, or raises TypeError,
      before the builtin runs; the method's own `&b` is a Proc or nil. insert
@@ -3438,8 +3440,11 @@ TyKind infer_call(Compiler *c, int id) {
   /* the class arm of a builtin's receiver test (`__r.is_a?(K) ? __r.m { }
      : ...`, enum_own) answers what the classes' own methods answer, as the
      emitter dispatches it: typed as the builtin (any? is a Boolean), a
-     truthy String from `def any? = @v` read as false (#4952) */
-  if (nt_int(c->nt, id, "enum_own", 0)) {
+     truthy String from `def any? = @v` read as false (#4952). Not the
+     builtin's answer alone (an_builtin_answer), which the dispatch's builtin
+     arm takes: a Hash's `none? { }` loop beside a class's `none?` answering
+     a Symbol was read as the box and assigned its Boolean to the slot. */
+  if (!an_builtin_only &&nt_int(c->nt, id, "enum_own", 0)) {
     /* a receiver typed since as an Array (`nested = a.map.with_index { }`)
        is no class's instance: with a block the arm is Array's own loop, as
        the emitter emits it, and answers what that answers */
@@ -9538,6 +9543,12 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
   if (recv >= 0 && ty_is_array(rt) && argc == 0 && is_each_name(name) && an_fwd_block_is_named_param(c, id) &&
       an_fwd_block_never_nil(c, id))
     { *out = rt; return 1; }
+  /* (each kept with its splat, `s.length > 0 ? r.each(*s, &b) : r.each(&b)`
+     (desugar_iter_splat_args), in the copy of a method inlined at a call
+     with a block: the walk answers boxed, as the empty splat's arm does) */
+  if (recv >= 0 && rt == TY_POLY && argc > 0 && is_each_name(name) && nt_int(nt, id, "isp_kept", 0) &&
+      nt_ref(nt, id, "block") >= 0)
+    { *out = TY_POLY; return 1; }
   if (recv >= 0 && rt == TY_POLY && argc == 0 && nt_call_has_block_arg(nt, id) &&
       (is_each_name(name) || (poly_enum_op_for(name) && iter_boxed_answers_recv(name) && cplan_driver_answers_boxed(c, id))))
     { *out = TY_POLY; return 1; }
@@ -9586,7 +9597,11 @@ static int infer_block_iter_call(Compiler *c, int id, const NodeTable *nt, const
             read as a Hash and the chained inspect was handed an sp_RbVal,
             a C error (#4485) */
          sp_streq(name, "each_pair") || sp_streq(name, "each_key") ||
-         sp_streq(name, "each_value")))
+         sp_streq(name, "each_value") ||
+         /* a String's chars, bytes, codepoints and grapheme_clusters
+            answer the String they walked, which the box holds */
+         ((sp_streq(name, "chars") || sp_streq(name, "bytes") || sp_streq(name, "codepoints") ||
+           sp_streq(name, "grapheme_clusters")) && !an_user_defines_or_reads(c, name))))
       { *out = TY_POLY; return 1; }
     if (ty_is_hash(rt) &&
         (sp_streq(name, "each_value") || sp_streq(name, "each_key") ||
@@ -13367,6 +13382,8 @@ TyKind infer_uncached(Compiler *c, int id) {
     }
     /* predefined punctuation globals: $/ defaults to "\n"; $! / $; / $, read nil */
     if (nm && sp_streq(nm, "$/")) return TY_STRING;
+    if (nm && sp_streq(nm, "$\\")) return TY_STRING;
+    if (nm && sp_streq(nm, "$-i")) return TY_STRING;   /* nil (NULL) unless -i or a write set it */   /* nil (NULL) until assigned */
     /* the Process::Status of the last child waited for, NULL (nil) before
        any; it was an Integer, and `$?.exitstatus` raised NoMethodError */
     if (nm && sp_streq(nm, "$?")) return TY_PROCESS_STATUS;

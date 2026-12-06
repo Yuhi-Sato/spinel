@@ -1022,6 +1022,12 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   inl_dflt_leave(sv_dflt);
   /* the call-site code is bound: the body runs under the callee's block context */
   inline_block_ctx_restore(&callee_bc);
+  /* a run-time undef of the name, read as the method's own entry would (emit_dedit_entry) */
+  if (!dedit_on(c) || mi < 0) {}
+  else if (recv_self_deref && sp_streq(recv_self_deref, "->")) emit_dedit_entry(c, &c->scopes[mi], selfbuf, 1, b);
+  else if (!recv_self_deref && recv < 0 && cm_class < 0 && g_self && g_self_deref && sp_streq(g_self_deref, "->") &&
+           comp_scope_of(c, id) && !comp_scope_of(c, id)->is_cmethod && comp_scope_of(c, id)->class_id >= 0)
+    emit_dedit_entry(c, &c->scopes[mi], g_self, 1, b);
 
   /* Now switch into the RECEIVER's context for the method BODY. Both the
      self binding and the emitting-class must move together, and only here
@@ -4570,6 +4576,13 @@ int iter_value_answers_recv(Compiler *c, int id) {
         /* a Range of objects' each answers the Range too */
         (sp_streq(name, "each") && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
          repr_of(c, nt_ref(nt, id, "receiver")).as_ty == TY_OBJ_RANGE) ||
+        /* a boxed receiver's chars, bytes, codepoints or grapheme_clusters
+           with a block answers the receiver, as the String's own does
+           (iter_boxed_str_block_arm walks it) */
+        ((sp_streq(name, "chars") || sp_streq(name, "bytes") || sp_streq(name, "codepoints") ||
+          sp_streq(name, "grapheme_clusters")) &&
+         nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
+         repr_of(c, nt_ref(nt, id, "receiver")).as_ty == TY_POLY && !user_defines_or_reads(c, name)) ||
         /* a String's upto the Range lowering left (a boxed end or flag, the
            arm of a rest's splat) answers the String */
         (sp_streq(name, "upto") && nt_ref(nt, id, "block") >= 0 && nt_ref(nt, id, "receiver") >= 0 &&
