@@ -12658,6 +12658,7 @@ static void sp_raise(const char *msg) { sp_raise_cls("RuntimeError", msg); }
 /* Unwrap a boxed Proc -- one read out of a container (#3655). */
 static sp_Proc *sp_curry_to_proc(sp_Curry *cy);   /* with the curry machinery below */
 sp_Proc *sp_poly_to_proc(sp_RbVal v);
+sp_Proc *sp_poly_default_proc_arg(sp_RbVal v);
 /* The same conversion for a `&callable` ARGUMENT, where nil is not an error:
    `m(&nil)` is CRuby's way of passing no block at all, and a program whose
    block is decided at run time (`m(&(cond ? nil : pr))`) writes exactly that.
@@ -16197,6 +16198,11 @@ sp_RbVal sp_Mutex_synchronize_proc(sp_mutex *m, sp_Proc *blk);
    runs and goes back to what it was after, also when the block raises or
    unwinds (the frame is Mutex#synchronize's above). */
 sp_RbVal sp_Fiber_blocking_proc(sp_Proc *blk);
+/* Thread.handle_interrupt(mask) { } and Thread.pending_interrupt?(err)
+   (lib/sp_poly_cold.c): the mask holds the running thread's #raise and #kill
+   while the block runs, with the frame above */
+sp_RbVal sp_Thread_handle_interrupt_proc(sp_RbVal mask, sp_Proc *blk);
+sp_bool sp_Thread_pending_interrupt_p(int has_err, sp_RbVal err);
 /* ---- Signal.trap proc call ----
    sp_sig_c_handler (lib/sp_cold.c) runs the trap proc inside the signal
    handler, with the signal blocked, so a second delivery waits for the proc
