@@ -2,61 +2,29 @@ name: Spinel PR verification
 on:
   push:
     branches: [codex/verify-spinel-20261206]
-
 permissions:
   contents: read
-
 jobs:
   gate:
+    name: make gate (yields)
     runs-on: ubuntu-24.04
-    name: make gate (${{ matrix.change }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - change: offsets
-            sha: 8e9bc69192353aab218e52094146184391aa7f41
-            tree: d29728c7ac2df1977c8e74423fd078b04754bcc9
-            regression: test/boxed_matchdata_optional_offsets.rb
-          - change: ranges
-            sha: 9789eba4d9adee107c8bcf324732da5382ff3a67
-            tree: 012dd5f49c55b4a0cbaac079ab6cce3fa11f0a7b
-            regression: test/matchdata_values_at_range_forms.rb
-          - change: rows
-            sha: 0e849070d08df7e2d91129d8a39d22c8bcae8ab6
-            tree: c84dcea2b87fc4be61329a21302e7db6662a230b
-            regression: test/block_built_row_store_through_aliases.rb
     env:
       CC: clang
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ matrix.sha }}
+          ref: 1ccda5deb0fd3619637893096f6c9dcfe69550a1
           fetch-depth: 2
           persist-credentials: false
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '4.0'
-      - name: Check the change against master
+      - name: Check candidate commit
         run: |
-          test "$(git rev-parse HEAD^)" = 9e40f7f92caf90c0b819e2d3a78ff528c67b47dc
+          test "$(git rev-parse HEAD)" = 1ccda5deb0fd3619637893096f6c9dcfe69550a1
           ruby tools/gate.rb check-range HEAD^ HEAD
-          git fetch --no-tags --depth=40 https://github.com/matz/spinel.git 5cb606566e26bec42891217557c0fafaf39befec
-          git -c user.name='Gate check' -c user.email='gate@localhost' merge --no-edit FETCH_HEAD
-          test "$(git rev-parse HEAD^{tree})" = "${{ matrix.tree }}"
       - run: make deps
-      - name: Check the word-count benchmark against its expected result
-        shell: bash
-        run: |
-          make -j"$(nproc)" all
-          bin/spinel benchmark/bm_io_wordcount.rb -o "$RUNNER_TEMP/wordcount"
-          "$RUNNER_TEMP/wordcount" > "$RUNNER_TEMP/wordcount.out"
-          diff -u benchmark/bm_io_wordcount.rb.expected "$RUNNER_TEMP/wordcount.out"
-      - name: Compare the regression with CRuby
-        run: bin/spinel diff "${{ matrix.regression }}"
-      - name: Check the shared runtime object and backtraces
-        run: make -j2 poly-cold-test backtrace-test
-      - name: Run the full upstream gate
+      - name: Run full upstream gate
         shell: bash
         run: |
           set -o pipefail
@@ -64,6 +32,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: gate-${{ matrix.change }}
+          name: gate-yields
           path: ${{ runner.temp }}/gate.log
           if-no-files-found: ignore
