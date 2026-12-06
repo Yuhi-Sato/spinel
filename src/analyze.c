@@ -2679,6 +2679,10 @@ static int a_call_lifts_block(Compiler *c, int id) {
   /* so is Fiber.blocking { }'s, which sp_Fiber_blocking_proc calls */
   if (sp_streq(name, "blocking") && recv >= 0 && nt_kind(nt, recv) == NK_ConstantReadNode &&
       nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Fiber")) return 1;
+  /* ...and Thread.handle_interrupt(mask) { }'s, which
+     sp_Thread_handle_interrupt_proc calls */
+  if (sp_streq(name, "handle_interrupt") && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) &&
+      nt_str(nt, recv, "name") && sp_streq(nt_str(nt, recv, "name"), "Thread")) return 1;
   /* (an implicit-self call inside a class method resolves to a CLASS
      method, ahead of a same-named instance method or top-level def, and a
      bare `new` there to the class's initialize; its literal block is lifted
@@ -2777,6 +2781,17 @@ else {
             if (bargs >= 0) nt_arr(nt, bargs, "arguments", &bn2);
             if (bn2 == 0 && poly_blk_prearm_name(name)) return 1; }
         }
+        /* A class that has the name only as a reader (`attr_reader :min`) opens the dispatch as well, and
+           its builtin pre-arm stages the same proc (emit_poly_dispatch_block): the name's candidates count
+           a reader, where the loop above sees only a method. Asked of every class, as the loop is, not of
+           the classes this receiver holds: the pre-arm is staged whichever class opened the dispatch. */
+        { int rargs = nt_ref(nt, id, "arguments");
+          int rn = 0, npc = 0;
+          if (rargs >= 0) nt_arr(nt, rargs, "arguments", &rn);
+          if (rn == 0 && poly_blk_prearm_name(name)) {
+            comp_poly_candidates(c, name, &npc);
+            if (npc > 0) return 1;
+          } }
       }
     }
   }
