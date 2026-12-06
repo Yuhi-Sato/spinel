@@ -16,32 +16,34 @@ jobs:
       matrix:
         include:
           - change: yields
-            sha: 1ccda5deb0fd3619637893096f6c9dcfe69550a1
+            sha: 086671d67a8eafed4e23da9ddf8e14d8acdd919d
             regression: test/untyped_yielded_method_arguments.rb
           - change: dispatch
-            sha: db56a147113f6e36c1c9a14659dce8916d222a70
+            sha: 7c13071062417cf3a0007c0a1991b95dc3218d0f
             regression: test/builtin_block_calls_with_unrelated_owners.rb
           - change: replace
-            sha: 149ed3f7b679dbd8b3351f4f6e83d8d604f40eca
+            sha: a95da70acb86330cb2ddf322fb888d97fc02bff9
             regression: test/hash_replace_conversion_and_default.rb
           - change: eval
-            sha: 966681cc61441d66a1a64c53eec34daf3fd00788
+            sha: 89010ddc7bf21cb2d626246dc2b01c9067ecc376
             regression: test/instance_eval_proc_receiver_and_capture.rb
     env:
       CC: clang
+      SPINEL_MASTER: 0e782c475ca73b832d085d2bdec939179142228f
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ matrix.sha }}
-          fetch-depth: 3
+          fetch-depth: 64
           persist-credentials: false
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '4.0'
       - name: Check the change against master
         run: |
-          git merge-base --is-ancestor 8cc6c9bc1f4c0f674ac065880389539a7ca57715 HEAD
-          ruby tools/gate.rb check-range 8cc6c9bc1f4c0f674ac065880389539a7ca57715 HEAD
+          git fetch --no-tags --depth=64 https://github.com/matz/spinel.git "$SPINEL_MASTER"
+          git -c user.name='Spinel verification' -c user.email='ci@localhost' merge --no-edit "$SPINEL_MASTER"
+          ruby tools/gate.rb check-range "$SPINEL_MASTER" HEAD
       - run: make deps
       - name: Check the word-count benchmark against its expected result
         shell: bash
