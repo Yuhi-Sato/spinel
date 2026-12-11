@@ -1,0 +1,60 @@
+name: Spinel PR verification
+on:
+  workflow_dispatch:
+  push:
+    branches: [verify/boxed-ignored-block]
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    name: make gate (${{ matrix.change }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - change: boxed-ignored-block
+            sha: fe677af4fb6acdee66b94dacc9f3f04e05b08574
+            regression: test/boxed_receiver_ignored_block_mutators.rb
+    env:
+      CC: clang
+      SPINEL_MASTER: 26b67777a07ae629bb19422bc9f90f7d9e0cb0cd
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ matrix.sha }}
+          fetch-depth: 64
+          persist-credentials: false
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '4.0'
+      - name: Check the change against master
+        run: |
+          git fetch --no-tags --depth=64 https://github.com/matz/spinel.git "$SPINEL_MASTER"
+          git -c user.name='Spinel verification' -c user.email='ci@localhost' merge --no-edit "$SPINEL_MASTER"
+          ruby tools/gate.rb check-range "$SPINEL_MASTER" HEAD
+      - run: make deps
+      - name: Check the word-count benchmark against its expected result
+        shell: bash
+        run: |
+          make -j"$(nproc)" all
+          bin/spinel benchmark/bm_io_wordcount.rb -o "$RUNNER_TEMP/wordcount"
+          "$RUNNER_TEMP/wordcount" > "$RUNNER_TEMP/wordcount.out"
+          diff -u benchmark/bm_io_wordcount.rb.expected "$RUNNER_TEMP/wordcount.out"
+      - name: Compare the regression with CRuby
+        run: bin/spinel diff "${{ matrix.regression }}"
+      - name: Check the shared runtime object and backtraces
+        run: make -j2 poly-cold-test backtrace-test
+      - name: Run the full upstream gate
+        shell: bash
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" gate 2>&1 | tee "$RUNNER_TEMP/gate.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-${{ matrix.change }}
+          path: ${{ runner.temp }}/gate.log
+          if-no-files-found: ignore
