@@ -1397,13 +1397,15 @@ static int boxed_super_step(Compiler *c, int mi, int *st) {
    name the run gives (`o.method(s)`, whose arms desugar_dynamic_send made,
    each a capture), a super_method of such a value (each method's
    boxed_super_step), or a local every write of which is one of these or a
-   capture. A capture of no method of the program's (a builtin's name, a
+   capture, or nil. A capture of no method of the program's (a builtin's name, a
    method no function is emitted for) makes no Method of one and is left
    out. Answers the count, or -1 where some value is none of these, or a
    method's super_method is no plain step. */
 static int boxed_method_held(Compiler *c, int node, int *mk, int *mis, int cap, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0 || depth > 8) return -1;
+  /* (nil holds no Method: its super_method is the NoMethodError) */
+  if (nt_kind(nt, node) == NK_NilNode) return 0;
   int one = method_recv_node(c, node), narm = 0;
   const char *nm = nt_kind(nt, node) == NK_CallNode ? nt_str(nt, node, "name") : NULL;
   const int *arms = nm ? nt_arr(nt, node, "dyn_send_arms", &narm) : NULL;
