@@ -26951,7 +26951,9 @@ static int calls_poly_is_a(const char *t) {
     if (q - t >= 4 && !strncmp(q - 4, "int ", 4)) continue;
     return 1;
   }
-  return 0;
+  /* (the runtime's === of a boxed pattern asks it through sp_poly_is_a_hook:
+     `m === K`, with m a module in a value, is K's singleton ancestry too) */
+  return t && (strstr(t, "sp_poly_case_eq") || strstr(t, "sp_poly_slice_groups"));
 }
 
 /* SystemCallError#initialize reads the errno through the class's own `Errno`
