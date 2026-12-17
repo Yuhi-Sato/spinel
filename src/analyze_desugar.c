@@ -30659,6 +30659,10 @@ int desugar_builtin_splat_forward(Compiler *c) {
                        String, `def sl(*a, &b) = slice(*a, &b)`: the builtin's) */
                     : ty_is_object(rt) && nt_int(nt, id, "alias_fwd", 0) ? spl_alias_fwd_class(c, ty_object_class(rt), nm)
                     : NULL;
+    /* (the optimistic round's type may still widen to a program object
+       whose method of the name takes the splat whole: the builtin's counts
+       wait for the settled type) */
+    if (cls && !tnew && g_infer_optimistic && an_user_defines_method(c, nm)) continue;
     /* CRuby's own counts (builtin_arity.inc, dumped from ruby itself); Time.new's,
        which it does not list, as CRuby's message gives them */
     int lo = 0, hi = 0; const char *lo_exp = NULL, *hi_exp = NULL;

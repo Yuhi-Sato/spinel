@@ -1,0 +1,11 @@
+[1, 2]
+[:own_last, [1, 2]]
+[:own_last, []]
+2
+#<ArgumentError: wrong number of arguments (given 2, expected 0..1)>
+[5, 6]
+6
+#<ArgumentError: wrong number of arguments (given 2, expected 0..1)>
+[:own_last, [7]]
+[3, 1]
+[:mm, :first, [2]]
