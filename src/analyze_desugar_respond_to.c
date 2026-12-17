@@ -401,6 +401,17 @@ static int rtm_user_respond_to_runs(Compiler *c, int id) {
   int recv = nt_ref(c->nt, id, "receiver");
   if (recv < 0 || nt_kind(c->nt, recv) == NK_SelfNode) return rto_user_answers_self(c, id, 1);
   TyKind rt = infer_type(c, recv);
+  if (rt == TY_POLY) {
+    /* a boxed receiver: a class whose instances run a respond_to? of the program's and that the receiver's class
+       facts do not exclude (cls_fact_excludes), or Object's side, which a builtin value it holds runs */
+    if (rto_object_side_answers(c, id)) return 1;
+    for (int j = 0; j < c->nclasses; j++) {
+      if (call_target(c, id, j, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0 && !cls_fact_excludes(c, recv, j)) return 1;
+      /* (a class object it may hold runs a class side's) */
+      if (call_target(c, id, j, RESPOND_TO_NAME, CT_CMETHOD, NULL) >= 0) return 1;
+    }
+    return 0;
+  }
   if (!ty_is_object(rt)) return 1;
   int k = ty_object_class(rt);
   for (int j = 0; j < c->nclasses; j++)
