@@ -279,7 +279,7 @@ static int g_cmp_reopen_id = -1;
    against a Float through sp_int_flt_cmp, exact for every value; a boxed
    operand through sp_poly_eq. Any other operand kind is left to the
    general arm. Answers 1 when it emitted. */
-static int emit_nil_aware_num_eq(Compiler *c, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
+static int emit_nil_aware_num_eq(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   if (recv < 0 || argc != 1 || !is_eq_or_ne(name)) return 0;
   if (!oint_kind(rt)) return 0;
   Repr ar = repr_of(c, argv[0]);
@@ -287,6 +287,16 @@ static int emit_nil_aware_num_eq(Compiler *c, const char *name, int recv, int ar
   int a_num = oint_kind(at), a_poly = ar.kind == RK_BOXED || at == TY_UNKNOWN;
   if (!a_num && !a_poly) return 0;
   if (!repr_has_opt(c, recv) && !(a_num && repr_has_opt(c, argv[0]))) return 0;
+  /* (a reopening of the receiver's class that defines == or != of its own
+     answers for a number: the method dispatch calls it) */
+  int rk = comp_core_class(c, rt == TY_FLOAT ? CORE_FLOAT : CORE_INTEGER);
+  if (rk >= 0 && class_is_prim_reopen(c, rk))
+    for (int q = 0; q < 2; q++) {
+      MethodLookup ml = { .def_class = -1 };
+      int mi = cplan_method_target(c, id, rk, q ? "!=" : "==", 0, &ml);
+      int defc = ml.def_class >= 0 ? ml.def_class : (mi >= 0 ? c->scopes[mi].class_id : -1);
+      if (mi >= 0 && defc == rk) return 0;
+    }
   int ne = name[0] == '!';
   int tl = ++g_tmp, tr = ++g_tmp;
   /* against a number literal of the same kind: the flag and the value,
@@ -351,7 +361,7 @@ static int emit_nil_aware_num_eq(Compiler *c, const char *name, int recv, int ar
    NULL, a call's shared String answer) */
 static int emit_compare_lead_arms(Compiler *c, int id, const char *name, int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   if (emit_delegate_undef_arm(c, id, recv, argc, argv, b)) return 1;
-  if (emit_nil_aware_num_eq(c, name, recv, argc, argv, rt, b)) return 1;
+  if (emit_nil_aware_num_eq(c, id, name, recv, argc, argv, rt, b)) return 1;
   /* A nullable String's NULL is nil, whether held as text or a handle.
      The ordinary String arms assume a String even against nil or a box. */
   if (recv >= 0 && argc == 1 && is_identity_query(name) && is_equality_name(name) &&
