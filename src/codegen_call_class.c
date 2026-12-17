@@ -8465,14 +8465,16 @@ static void refl_md_top_defs(Compiler *c, int kernel, ReflNames *td, char **name
   refl_free(&off);
 }
 /* ...their rows: where yes, each inherited at its visibility (the tail every class below Object reaches); else
-   each false (a module's case, a blank slate's). The count of rows. */
-static int refl_md_top_def_rows(const ReflNames *td, int yes, Buf *rows) {
+   each false (a module's case, a blank slate's). The count of rows. own_id, where not 0, is
+   Object's class value id, whose own methods main's defs are: there they answer without inherit too. */
+static int refl_md_top_def_rows(const ReflNames *td, int yes, int own_id, Buf *rows) {
   int n = 0;
   for (int i = 0; i < td->n; i++) {
     if (!td->show[i]) continue;
     n++;
     /* (the tail: a builtin module's value reaches it too, which has no Object above it) */
-    buf_puts(rows, yes ? "  if (inherit && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"" : "      if (!strcmp(name, \"");
+    if (yes && own_id) buf_printf(rows, "  if ((inherit || k.cls_id == %d) && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"", own_id);
+    else buf_puts(rows, yes ? "  if (inherit && !(sp_class_is_module_fn && sp_class_is_module_fn(k)) && !strcmp(name, \"" : "      if (!strcmp(name, \"");
     emit_c_escaped(rows, td->v[i]);
     if (yes) buf_printf(rows, "\")) return (%d & mask) != 0;\n", td->show[i]);
     else buf_puts(rows, "\")) return 0;\n");
@@ -8577,9 +8579,9 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
     /* (main's defs answer in the tail, as Object's own methods every class below it inherits: none of a module's,
        nor of a class with no Object above it) */
     if (k == comp_core_class(c, CORE_BASIC_OBJECT) || comp_class_is_module(c, &c->classes[k]) || class_is_blank_slate(c, k)) {
-      nrows += refl_md_top_def_rows(&td, 0, &rows);
+      nrows += refl_md_top_def_rows(&td, 0, 0, &rows);
       /* (...and a reopened Kernel's, but in Kernel's own case, whose rows answer them) */
-      if (k != kci) nrows += refl_md_top_def_rows(&kd, 0, &rows);
+      if (k != kci) nrows += refl_md_top_def_rows(&kd, 0, 0, &rows);
     }
     nrows += refl_md_kernel_rows(c, k, only ? &asked : NULL, &rows);
     if (k == kci) nrows += refl_md_kernel_module_rows(c, kci, names, nn, only ? &asked : NULL, &rows);
@@ -8692,14 +8694,14 @@ void emit_refl_method_defined(Compiler *c, Buf *b) {
         kn++;
       }
     }
-    kn += refl_md_top_def_rows(&td, 0, &rows);
+    kn += refl_md_top_def_rows(&td, 0, 0, &rows);
     if (kn)
       buf_printf(b, "    case %d:\n%s      break;\n", builtin_class_id("Kernel"), rows.p);
     free(rows.p);
   }
   buf_puts(b, "  }\n");
-  refl_md_top_def_rows(&td, 1, b);
-  refl_md_top_def_rows(&kd, 1, b);
+  refl_md_top_def_rows(&td, 1, cv_builtin_class_id(c, "Object"), b);
+  refl_md_top_def_rows(&kd, 1, 0, b);
   refl_free(&td);
   refl_free(&kd);
   buf_puts(b, "  if (inherit && (!strcmp(name, \"initialize\") || !strcmp(name, \"initialize_copy\") ||\n"
