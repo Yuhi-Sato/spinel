@@ -19030,6 +19030,13 @@ int emit_super_inline(Compiler *c, int id, Buf *b, int indent, int as_expr) {
         break;
       }
     }
+    /* a count the parent never takes (keywords into one that takes none:
+       one more positional) raises, as the called form does */
+    char amsg[512];
+    if (call_static_arity_error(c, m, argc, argv, amsg, sizeof amsg)) {
+      emit_indent(b, din);
+      buf_printf(b, "sp_raise_cls(\"ArgumentError\", \"%s\");\n", amsg);
+    }
   }
   InlDflt sv_dflt = inl_dflt_enter(m, g_nren, NULL, NULL, -1);
   if (!is_forwarding) {

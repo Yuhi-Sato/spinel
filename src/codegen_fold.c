@@ -11848,6 +11848,14 @@ static int call_arity_may_raise(Compiler *c, Scope *m, int argc, const int *argv
 
 static int fwd_slot_base(Compiler *c, Scope *encl);
 
+/* Does call name cn name enm, a method's user name? A proc-form clone's
+   (`m` called with a block) carries a "#pf" mark its calls do not. */
+static int fwd_call_names(const char *cn, const char *enm) {
+  size_t n = strlen(enm);
+  if (n > 3 && strcmp(enm + n - 3, "#pf") == 0) n -= 3;
+  return cn && strlen(cn) == n && strncmp(cn, enm, n) == 0;
+}
+
 /* True when every non-forwarding call site naming `encl`'s user name passes
    the exact same positional count `fwd_base + nfwd` with no splat, so an
    excess forwarded count cannot come from a wider sibling call site. */
@@ -11858,13 +11866,44 @@ static int fwd_all_calls_exact(Compiler *c, const Scope *encl, int fwd_base, int
   int seen = 0;
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *cn = nt_str(nt, id, "name");
-    if (!cn || !sp_streq(cn, enm)) continue;
+    if (!fwd_call_names(cn, enm)) continue;
     int ac = 0;
     const int *av = call_args(nt, id, &ac);
     if (nt_argv_only_forwarding(nt, av, ac)) continue;
     int pos = nt_argv_kwh(nt, av, ac) >= 0 ? ac - 1 : ac;
     if (nt_argv_has_splat(nt, av, pos)) return 0;
     if (pos - fwd_base != nfwd) return 0;
+    seen = 1;
+  }
+  return seen;
+}
+
+/* Does `encl`, a `(...)` def, hold a keyword its calls give the forward:
+   a named slot past its first __fwd_ one? */
+static int fwd_slots_keyword(const Scope *encl, int fwd_base) {
+  for (int i = fwd_base; i < encl->nparams; i++)
+    if (i != encl->rest_idx && i != encl->kwrest_idx && encl->pnames[i] &&
+        strncmp(encl->pnames[i], "__fwd_", 6) != 0) return 1;
+  return 0;
+}
+/* True when every non-forwarding call site naming `encl`'s user name gives
+   a literal keyword (`m(1, z: 3)`), so the forward always carries one. */
+static int fwd_all_calls_keyword(Compiler *c, const Scope *encl) {
+  const char *enm = encl ? comp_scope_user_name(encl) : NULL;
+  if (!enm || !enm[0]) return 0;
+  const NodeTable *nt = c->nt;
+  int seen = 0;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    const char *cn = nt_str(nt, id, "name");
+    if (!fwd_call_names(cn, enm)) continue;
+    int ac = 0;
+    const int *av = call_args(nt, id, &ac);
+    if (nt_argv_only_forwarding(nt, av, ac)) continue;
+    int kwh = nt_argv_kwh(nt, av, ac), ne = 0;
+    const int *els = kwh >= 0 ? nt_arr(nt, kwh, "elements", &ne) : NULL;
+    int lit = 0;
+    for (int e = 0; e < ne; e++) if (nt_kind(nt, els[e]) == NK_AssocNode) lit = 1;
+    if (!lit) return 0;
     seen = 1;
   }
   return seen;
@@ -11895,6 +11934,16 @@ static int fwd_arity_count_error(Compiler *c, Scope *m, int fwd_arg, char *msg, 
   if (nfwd < nreq - rs) return arity_count_error(c, m, nfwd + rs, msg, n);
   if (m->rest_idx < 0 && nfwd > ntot - rs && fwd_all_calls_exact(c, encl, fwd_base, nfwd))
     return arity_count_error(c, m, nfwd + rs, msg, n);
+  /* The keywords every call gives `...` (encl's named slots past its
+     __fwd_ ones) reach a method that takes none as one more positional,
+     a Hash: CRuby counts it. The forward dropped them and ran the method. */
+  int mpn = m->def_node >= 0 ? nt_ref(c->nt, m->def_node, "parameters") : -1, mkn = 0;
+  if (mpn >= 0) nt_arr(c->nt, mpn, "keywords", &mkn);
+  if (kwr >= 0 && nt_kind(c->nt, kwr) == NK_ForwardingParameterNode && m->rest_idx < 0 && m->kwrest_idx < 0 &&
+      mkn == 0 && (mpn < 0 || nt_ref(c->nt, mpn, "keyword_rest") < 0) && nfwd + 1 > ntot - rs &&
+      fwd_slots_keyword(encl, fwd_base) && fwd_all_calls_keyword(c, encl) &&
+      fwd_all_calls_exact(c, encl, fwd_base, nfwd))
+    return arity_count_error(c, m, nfwd + 1 + rs, msg, n);
   return 0;
 }
 
