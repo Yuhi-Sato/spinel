@@ -3659,8 +3659,11 @@ int emit_struct_new_call(Compiler *c, int id, int ci, int argc, const int *argv,
     int v = sv[i], m = -1;
     for (int q = 0; q < cls->nmembers && q < 64; q++) if (mval[q] == v) m = q;
     if (m < 0) {
-      /* a plain argument with a side effect ahead of a held member one */
-      if (i > last_eff || !subtree_has_side_effect(c, v)) continue;
+      /* a plain argument ahead of a held member one with a side effect: held too where it acts, or reads what
+         that one may write (`S.new(v, la.call)`, la assigning v); a literal, a constant or self reads nothing */
+      NodeKind vk = nt_kind(nt, v);
+      int reads_nothing = nt_is_simple_literal_kind(vk) || nt_is_const_ref_kind(vk) || vk == NK_SelfNode;
+      if (i > last_eff || (!subtree_has_side_effect(c, v) && reads_nothing)) continue;
       Repr vr = repr_of(c, v);
       TyKind vt = vr.as_ty;
       int t = ++g_tmp;
