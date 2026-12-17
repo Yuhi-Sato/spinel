@@ -19743,6 +19743,14 @@ static int emit_poly_match_index(Compiler *c, int id, const char *name, int recv
   Buf nb; memset(&nb, 0, sizeof nb);
   buf_puts(&nb, "({ ");
   ta = hold_operand(c, recv, TY_POLY, 1, ta, 1, " ", &nb);
+  /* A receiver with no =~ raises NoMethodError, as CRuby's (Object#!~
+     calls =~): only a String, a Symbol, nil and a Regexp have it, and an
+     object of the program's own when it defines one. */
+  char own[64] = "";
+  if (user_defines_or_reads(c, "=~")) snprintf(own, sizeof own, " || sp_poly_is_user_obj(_t%d)", ta);
+  buf_printf(&nb, "if (!(sp_rbval_is_string(_t%d) || _t%d.tag == SP_TAG_SYM || _t%d.tag == SP_TAG_NIL || "
+                  "(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_REGEX)%s)) sp_raise_poly_nomethod(\"=~\", _t%d); ",
+             ta, ta, ta, ta, ta, own, ta);
   buf_printf(&nb, "sp_oint _t%d = sp_poly_match_index(_t%d, ", tmi, ta);
   emit_boxed(c, arg, &nb);
   if (sp_streq(name, "=~")) buf_printf(&nb, "); sp_box_oint(_t%d); })", tmi);
