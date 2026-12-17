@@ -1,0 +1,7 @@
+:a1
+#<UnboundMethod: A#m() test/poly_class_value_instance_method.rb:5>
+:a1
+:b1
+NameError
+NoMethodError
+1

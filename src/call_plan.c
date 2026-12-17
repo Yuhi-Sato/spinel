@@ -13467,7 +13467,9 @@ const char *cplan_boxed_instance_name(Compiler *c, int id, const char *name, TyK
     int use = comp_recv_parent(c, id);
     return use >= 0 && is_bind_call(nt_str(c->nt, use, "name")) ? NULL : sym;
   }
-  return !poly_recv_class_values(c, id) ? sym : NULL;
+  /* (a receiver the walk bounds to some classes' values too: the switch has an arm for each class, where the
+     boxed call's dispatch had none and raised NoMethodError) */
+  return sym;
 }
 
 int cplan_instance_target(Compiler *c, int id, int cls, const char *sym, MethodLookup *ml) {
