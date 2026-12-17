@@ -20736,7 +20736,7 @@ static void emit_class_assign_name(Compiler *c, int ci, const char *name, Buf *b
 
 static void emit_class_const_name(Compiler *c, const char *key, const char *name,
                                   int owner, Buf *b, int indent) {
-  if (!c->has_anonymous_classes) return;
+  if (!c->has_anonymous_classes && !comp_has_anon_struct_class(c)) return;
   const char *prefix = owner >= 0 ? class_ruby_name(c, owner) : NULL;
   emit_indent(b, indent);
   buf_printf(b, "sp_class_assign_name(cst_%s, SPL(\"%s%s%s\"));\n",

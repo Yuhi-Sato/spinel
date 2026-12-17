@@ -14537,6 +14537,7 @@ static void emit_ctor_param_roots(Compiler *c, int init, Buf *b) {
   }
 }
 static void anon_name_expr(char *out, size_t cap, int ci);
+static int anon_record_class(Compiler *c, int ci);
 
 /* Does a class get a constructor (sp_X_new)? One no object of which can
    exist (compute_instantiated) does not, except a value type, whose boxing
@@ -14616,6 +14617,9 @@ static void emit_struct_default_inspect(Compiler *c, ClassInfo *ci, int cid, con
   /* a class its Struct.new / Data.define block runs in before the
      constant names it (comp_class_anonymous) shows the name it has then */
   int anon_now = comp_class_anonymous(c, cid);
+  /* (...or a record class a later constant write may name through a value: no name until then) */
+  int anon_rec = !anon_now && anon_record_class(c, cid);
+  if (anon_rec) anon_now = 1;
   /* An owned inspect or to_s of the class can run for a subclass's instance
      and reach this body (a to_s call or a super in it), which then shows
      the class the object has, as CRuby's does. */
@@ -14624,7 +14628,7 @@ static void emit_struct_default_inspect(Compiler *c, ClassInfo *ci, int cid, con
   if (anon_now) { char nx[96]; anon_name_expr(nx, sizeof nx, cid); buf_printf(b, "  const char *_anm = %s;\n", nx); }
   if (rt_name) { buf_puts(b, "  const char *_anm = sp_obj_cls_name_rt(self->cls_id);\n"); anon_now = 1; }
   if (ci->nmembers > 0 && anon_now) {
-    char fb[96]; snprintf(fb, sizeof fb, "sp_class_display((sp_Class){%d, NULL})", cid);
+    char fb[96]; snprintf(fb, sizeof fb, anon_rec ? "\"\"" : "sp_class_display((sp_Class){%d, NULL})", cid);
     buf_printf(b, "  if (sp_poly_recur_seen(SP_POLY_RECUR_INSPECT, self, NULL))\n"
                   "    return sp_strface_h_bytes(sp_sprintf(SPL(\"#<%s %%s:...>\"), %s%s));\n"
                   "  int _rcm = sp_poly_recur_push(SP_POLY_RECUR_INSPECT, self, NULL);\n",
@@ -17903,6 +17907,11 @@ static void emit_obj_inspect_dispatch(Compiler *c, Buf *b) {
    (sp_class_assigned_name_N). In a program that uses Threads a worker may
    assign it while another reads it, so it is read with an acquire load, and
    sp_class_assign_name publishes it with a compare-and-swap. */
+/* A Struct or Data class no constant write names where it is made (StructAnon_<n>), which a later
+   constant write of it as a value names, as a Class.new class's (comp_class_anonymous's are those) */
+static int anon_record_class(Compiler *c, int ci) {
+  return c->classes[ci].is_anon_struct && !is_builtin_reopen(c->classes[ci].name) && !comp_class_anonymous(c, ci);
+}
 static void anon_name_expr(char *out, size_t cap, int ci) {
   if (g_uses_threads) snprintf(out, cap, "SP_ATOMIC_LOAD(&sp_class_assigned_name_%d,__ATOMIC_ACQUIRE)", ci);
   else snprintf(out, cap, "sp_class_assigned_name_%d", ci);
@@ -29115,7 +29124,7 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
      slot -- see the render-reach scan); a purely-scalar program skips it. */
   if (g_emit_class_names) {
     for (int i = 0; i < c->nclasses; i++)
-      if (comp_class_anonymous(c, i))
+      if (comp_class_anonymous(c, i) || anon_record_class(c, i))
         buf_printf(b, "static const char *sp_class_assigned_name_%d;\n", i);
     buf_printf(b, "%s", g_ext_init_name ? "" : "static ");
     buf_puts(b, "const char *sp_class_to_s(sp_Class c){if(sp_class_nil_p(c))return SPL(\"nil\");if(c.name)return c.name;");
@@ -29142,7 +29151,7 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
              `S = Struct.new(:a) do ... end`): an instance's class prints
              that name too */
           buf_printf(b, "case %d:", i);
-          if (comp_class_anonymous(c, i)) buf_printf(b, "if(sp_class_assigned_name_%d)return sp_class_assigned_name_%d;", i, i);
+          buf_printf(b, "if(sp_class_assigned_name_%d)return sp_class_assigned_name_%d;", i, i);
           buf_printf(b, "return sp_sprintf(SPL(\"#<Class:0x%%016llx>\"),"
                          "(unsigned long long)(uintptr_t)&sp_class_to_s+%d);", i);
           continue;
@@ -29285,16 +29294,20 @@ static void emit_class_name_rt(Compiler *c, Buf *b) {
         char nx[96]; anon_name_expr(nx, sizeof nx, i);
         buf_printf(b, "case %d:return %s;", i, nx);
       }
-      else if (!is_builtin_reopen(c->classes[i].name) && c->classes[i].is_anon_struct)
-        buf_printf(b, "case %d:return NULL;", i);
+      else if (anon_record_class(c, i)) {
+        /* (nil until a constant write names it through a value, `P = id(Data.define(:x))`) */
+        char nx[96]; anon_name_expr(nx, sizeof nx, i);
+        buf_printf(b, "case %d:return %s;", i, nx);
+      }
     buf_puts(b, "default:break;} return sp_class_to_s(c); }\n\n");
-    if (c->has_anonymous_classes) {
+    if (c->has_anonymous_classes || comp_has_anon_struct_class(c)) {
       /* a value carrying a name that is no Class.new class's names nothing */
       buf_puts(b, "static void sp_class_assign_name(sp_Class c, const char *name){");
       emit_rtclass_arm(c, "{sp_rtclass_assign_name(c.cls_id,name);return;}", b);
-      emit_anon_class_select(c, b, "return;");
+      if (c->has_anonymous_classes) emit_anon_class_select(c, b, "return;");
+      else buf_puts(b, "int id=c.cls_id;if(c.name)return;switch(id){");
       for (int i = 0; i < c->nclasses; i++)
-        if (comp_class_anonymous(c, i)) {
+        if (comp_class_anonymous(c, i) || anon_record_class(c, i)) {
           /* the first name stays; with Threads two workers may assign at once */
           if (g_uses_threads)
             buf_printf(b, "case %d:{const char *_e=NULL;SP_ATOMIC_CAS(&sp_class_assigned_name_%d,&_e,name,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED);}break;", i, i);

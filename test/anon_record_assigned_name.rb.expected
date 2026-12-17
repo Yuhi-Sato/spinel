@@ -1,0 +1,12 @@
+"P"
+#<data P x=1, y=2>
+P
+P
+"S"
+#<struct S a=1>
+S
+"C"
+nil
+[3]
+"Q"
+#<struct Q q=4>
