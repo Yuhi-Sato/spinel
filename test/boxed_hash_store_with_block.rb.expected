@@ -1,0 +1,7 @@
+"a"
+{k: "a"}
+1
+0
+{k: "a", n: 1}
+"undefined method 'store' for an instance of String"
+FrozenError

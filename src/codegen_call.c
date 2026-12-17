@@ -21746,7 +21746,10 @@ static void emit_missing_value(Compiler *c, int id, int recv, TyKind rt, const c
    The one-set count and delete take different paths. */
 static int emit_boxed_sets_or_store(Compiler *c, int id, int recv, const char *name, int argc,
                                      const int *argv, Repr rr, Buf *b) {
-  if (!name || !argv || argc < 1 || argc > 8 || nt_ref(c->nt, id, "block") >= 0) return 0;
+  /* (Hash#store ignores a literal block, as CRuby's does) */
+  int blk = nt_ref(c->nt, id, "block");
+  if (!name || !argv || argc < 1 || argc > 8 ||
+      (blk >= 0 && !(sp_streq(name, "store") && nt_kind(c->nt, blk) == NK_BlockNode))) return 0;
   int op = sp_streq(name, "count") ? 0 : sp_streq(name, "delete") ? 1 : sp_streq(name, "squeeze") ? 2 : -1;
   if (op < 0 ? !(argc == 2 && sp_streq(name, "store")) : (argc == 1 && op != 2)) return 0;
   if (nt_argv_has_splat(c->nt, argv, argc)) return 0;
