@@ -1906,6 +1906,25 @@ int emit_op_method_to_proc(Compiler *c, const BopCtx *x, Buf *b) {
   return 0;
 }
 
+/* The original name of the method a Method of a receiver whose class is
+   known only at run time names (bam_poly_wrapper): the name the def of
+   every class's method of that name gives it, when they all agree and no
+   builtin has a method of the name; NULL otherwise. */
+static const char *bam_poly_original_name(Compiler *c, int id, int mi) {
+  const char *nm = bam_builtin_sym(c, mi, comp_scope_user_name(&c->scopes[mi]));
+  if (!nm || builtin_instance_name_known(nm)) return NULL;
+  const char *one = NULL;
+  for (int k = 0; k < c->nclasses; k++) {
+    int tm = cplan_method_target(c, id, k, nm, 0, NULL);
+    if (tm < 0) continue;
+    const char *dn = method_def_name(c, tm);
+    if (!dn) dn = comp_scope_user_name(&c->scopes[tm]);
+    if (!dn || (one && strcmp(one, dn) != 0)) return NULL;
+    one = dn;
+  }
+  return one;
+}
+
 /* Method#original_name: the name the target's def gives it (method_def_name),
    which an alias keeps whatever name the scope bound to it goes by (#3247);
    else the scope's own name. Falls back to #name for an unresolved target. */
@@ -1919,6 +1938,7 @@ int emit_op_method_original_name(Compiler *c, const BopCtx *x, Buf *b) {
        until the pass that makes the forwarder is deleted) */
     int fwd = c->scopes[tg4].def_node >= 0 && nt_int(c->nt, c->scopes[tg4].def_node, "alias_forwarder", 0);
     const char *def_name = fwd ? NULL : method_def_name(c, tg4);
+    if (!fwd && !def_name && bam_poly_wrapper(c, tg4)) def_name = bam_poly_original_name(c, x->id, tg4);
     buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b);
     buf_puts(b, "), sp_sym_intern(");
     emit_str_literal(b, def_name ? def_name : bam_builtin_sym(c, tg4, comp_scope_user_name(&c->scopes[tg4])));
