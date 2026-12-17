@@ -5226,6 +5226,16 @@ sp_RbVal sp_poly_index_poly(sp_RbVal recv, sp_RbVal idx) { recv = sp_arr_res(rec
     double f = sp_poly_to_f(idx);
     if (f > -9.2e18 && f < 9.2e18) return sp_poly_index_poly(recv, sp_box_int((sp_int)f));
   }
+  /* an object of the program's own as the index into an Array, a String or
+     a Symbol is the Integer its to_int answers (TypeError with none), as
+     CRuby reads it: the arms below took it for 0, or raised TypeError for
+     the Array */
+  if (SP_UNLIKELY(sp_poly_is_user_obj(idx)) &&
+      (sp_rbval_is_string(recv) || recv.tag == SP_TAG_SYM ||
+       (recv.tag == SP_TAG_OBJ && sp_poly_is_array_kind(recv.cls_id)))) {
+    SP_GC_ROOT_RBVAL(recv);
+    return sp_poly_index_poly(recv, sp_box_int(sp_poly_arg_int_chk(idx)));
+  }
   if (SP_UNLIKELY(idx.tag == SP_TAG_FLT) && recv.tag == SP_TAG_OBJ && recv.cls_id == SP_BUILTIN_MATCHDATA) {
     sp_float_arg_check(idx.v.f);
     return sp_poly_index_poly(recv, sp_box_int((sp_int)idx.v.f));
