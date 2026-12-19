@@ -18,3 +18,10 @@ v << 3
 p v
 n = ARGV.size > 99 ? 1 : 2.5
 p n * 2
+s = "abcdef"
+i = 1
+i = "c" if ARGV.size > 99
+p s[i]
+h = {}
+h[:k] = i
+p [1, 2].include?(i), h

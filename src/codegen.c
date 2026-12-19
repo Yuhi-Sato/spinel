@@ -24752,7 +24752,8 @@ static void warn_widened_slot(Compiler *c, const WidenedSlot *w, void *ud) {
   }
 }
 
-/* ---- --warn-boxed-builtin: a builtin method called on a boxed receiver ----
+/* ---- --warn-boxed-builtin: a builtin method called on a boxed receiver,
+   or with a boxed argument it reads by kind (bb_boxed_operand) ----
 
    A receiver held boxed (an sp_RbVal: two or more kinds can reach it, or a
    kind and nil) does not reach the typed emitter of the builtin it names:
@@ -24771,20 +24772,86 @@ static int g_bb_n, g_bb_cap;
 static unsigned char *g_bb_seen;
 static int g_bb_seen_cap;
 
+/* Kernel's functions whose boxed argument is only shown or carried (p,
+   puts, raise, ...): the boxed value's own inspect or to_s, which every
+   kind answers alike */
+static int bb_arg_carried(const char *name) {
+  static const char *const names[] = {
+    "p", "pp", "puts", "print", "warn", "raise", "fail", "throw", "catch", "exit", "abort",
+    "require", "require_relative", "load", "binding", "block_given?", "lambda", "proc",
+    "loop", "at_exit", "freeze", "frozen?", "instance_variable_set", NULL };
+  for (int i = 0; names[i]; i++) if (sp_streq(name, names[i])) return 1;
+  return 0;
+}
+/* Does builtin `name` only compare, look up or store its k-th of argc
+   arguments, so a boxed one is answered as any value (its ==, its hash),
+   whatever its kind: the membership and equality tests (include?, ==,
+   key?), and the value a container stores (<<, push, []='s last, store's
+   second). A boxed index, count, stride or pattern is the builtin's to read
+   by kind, and stays. */
+static int bb_arg_inert(const char *name, int k, int argc) {
+  static const char *const any_arg[] = {
+    "==", "!=", "===", "eql?", "equal?", "<=>", "include?", "member?", "key?", "has_key?",
+    "value?", "has_value?", "index", "rindex", "find_index", "key", "delete", "count",
+    "<<", "push", "append", "unshift", "prepend", "add", "add?", "assoc", "rassoc",
+    "send", "public_send", "__send__", "instance_variable_set", "define_method", NULL };
+  for (int i = 0; any_arg[i]; i++) if (sp_streq(name, any_arg[i])) return 1;
+  /* the stored value: []='s last, store's and insert's after the first */
+  if ((sp_streq(name, "[]=") && k == argc - 1) || ((sp_streq(name, "store") || sp_streq(name, "insert")) && k >= 1)) return 1;
+  /* fetch's default and dig's keys answer as any value */
+  if ((sp_streq(name, "fetch") && k == 1) || sp_streq(name, "dig")) return 1;
+  return 0;
+}
+/* Does the program define a method named `name` (a receiverless call of it
+   may be the program's, not Kernel's)? */
+static int bb_program_defines(Compiler *c, const char *name) {
+  for (int si = 1; si < c->nscopes; si++) {
+    const Scope *s = &c->scopes[si];
+    if (s->name && s->def_node >= 0 && !s->unwritten && sp_streq(s->name, name)) return 1;
+  }
+  return 0;
+}
+/* Which operand of call id the builtin meets boxed: -1 the receiver, k its
+   k-th argument, -2 none */
+static int bb_boxed_operand(Compiler *c, int id, const char *name) {
+  const NodeTable *nt = c->nt;
+  int recv = nt_ref(nt, id, "receiver");
+  /* a builtin's name, not one every object answers alike (class, nil?,
+     is_a?, to_s, ...): those have one boxed answer, the object face's. The
+     equalities stay: each class answers its own (Array#==, Range#===). */
+  int face = object_public_method_name(name) && !sp_streq(name, "==") && !sp_streq(name, "!=") &&
+             !sp_streq(name, "===") && !sp_streq(name, "eql?");
+  if (recv >= 0) {
+    if (!core_method_name(name) || face) return -2;
+    if (repr_of(c, recv).kind == RK_BOXED) return -1;
+  }
+  /* a receiverless call: one of Kernel's functions (rand, Array, Integer,
+     format, sleep ...), not the program's own method of the name */
+  else if (!is_object_method_name(name) || object_public_method_name(name) || bb_arg_carried(name)) return -2;
+  /* (`new` hands its arguments to an initialize, the program's own for a
+     class of the program) */
+  if (sp_streq(name, "new") || sp_streq(name, "initialize")) return -2;
+  int argc = 0; const int *argv = nt_call_args(nt, id, &argc);
+  for (int k = 0; k < argc; k++) {
+    NodeKind ak = nt_kind(nt, argv[k]);
+    /* (a splat, a block pass or a keyword hash is a list the call spreads,
+       not one value of the builtin's) */
+    if (ak == NK_SplatNode || ak == NK_BlockArgumentNode || ak == NK_KeywordHashNode) continue;
+    if (repr_of(c, argv[k]).kind != RK_BOXED || bb_arg_inert(name, k, argc)) continue;
+    if (recv < 0 && bb_program_defines(c, name)) return -2;
+    return k;
+  }
+  return -2;
+}
+static int *g_bb_argi;   /* [node] the operand bb_boxed_operand answered for a noted call */
 void bb_note_call(Compiler *c, int id) {
   const NodeTable *nt = c->nt;
   if (id < 0 || id >= nt->count) return;
   if (id < g_bb_seen_cap && g_bb_seen[id]) return;
-  int recv = nt_ref(nt, id, "receiver");
-  if (recv < 0) return;
   const char *name = nt_str(nt, id, "name");
-  /* a builtin's name, not one every object answers alike (class, nil?,
-     is_a?, to_s, ...): those have one boxed answer, the object face's. The
-     equalities stay: each class answers its own (Array#==, Range#===). */
-  if (!name || !core_method_name(name)) return;
-  if (object_public_method_name(name) && !sp_streq(name, "==") && !sp_streq(name, "!=") &&
-      !sp_streq(name, "===") && !sp_streq(name, "eql?")) return;
-  if (repr_of(c, recv).kind != RK_BOXED) return;
+  if (!name) return;
+  int at = bb_boxed_operand(c, id, name);
+  if (at == -2) return;
   if ((int)nt_int(nt, id, "node_line", 0) <= 0 || node_in_unwritten_method(c, id)) return;
   /* the program's own files (and its -I roots'), not the compiler's lib/,
      builtins/ or a pre-installed package: what a program's author can
@@ -24794,12 +24861,29 @@ void bb_note_call(Compiler *c, int id) {
   if (id >= g_bb_seen_cap) {
     int ncap = nt->count > id + 1 ? nt->count : id + 1;
     g_bb_seen = sp_xrealloc(g_bb_seen, (size_t)ncap);
+    g_bb_argi = sp_xrealloc(g_bb_argi, sizeof *g_bb_argi * (size_t)ncap);
     memset(g_bb_seen + g_bb_seen_cap, 0, (size_t)(ncap - g_bb_seen_cap));
     g_bb_seen_cap = ncap;
   }
   g_bb_seen[id] = 1;
+  g_bb_argi[id] = at;
   SP_VEC_ENSURE(g_bb_ids, g_bb_cap, g_bb_n + 1, 16);
   g_bb_ids[g_bb_n++] = id;
+}
+/* The boxed operand of noted call id: its receiver, or its argument */
+static int bb_subject(Compiler *c, int id) {
+  int k = g_bb_argi[id];
+  if (k < 0) return nt_ref(c->nt, id, "receiver");
+  int argc = 0; const int *argv = nt_call_args(c->nt, id, &argc);
+  return argv[k];
+}
+/* "a boxed receiver", "a boxed argument" (its position when there are more) */
+static void bb_where(Compiler *c, int id, char *out, size_t cap) {
+  int k = g_bb_argi[id];
+  if (k < 0) { snprintf(out, cap, "on a boxed receiver"); return; }
+  int argc = 0; nt_call_args(c->nt, id, &argc);
+  if (argc == 1) snprintf(out, cap, "with a boxed argument");
+  else snprintf(out, cap, "with a boxed argument %d", k + 1);
 }
 
 static int bb_add_kind(TyKind *k, int n, int cap, TyKind t) {
@@ -24944,24 +25028,25 @@ static void bb_sort(Compiler *c) {
 }
 /* The receiver's why: the chain --warn-widen prints for a slot, from the
    receiver's own node */
-static void bb_why(WhyOut *o, int recv) {
+static void bb_why(WhyOut *o, int recv, const char *role) {
   SlotWhy w; memset(&w, 0, sizeof w);
   w.node = recv; w.other = -1; w.prev = TY_UNKNOWN; w.then = TY_UNKNOWN;
-  why_chain(o, &w, "receiver");
+  why_chain(o, &w, role);
 }
 static void warn_boxed_builtins(Compiler *c) {
   const NodeTable *nt = c->nt;
   bb_sort(c);
   for (int i = 0; i < g_bb_n; i++) {
-    int id = g_bb_ids[i], recv = nt_ref(nt, id, "receiver");
+    int id = g_bb_ids[i], recv = bb_subject(c, id);
     Buf kt; memset(&kt, 0, sizeof kt);
     bb_kinds_text(c, recv, &kt);
-    fprintf(stderr, "spinel: %s:%d:%d: warning: builtin `%s` called on a boxed receiver (%s): the run-time dispatch answers it, not the typed emitter\n",
+    char wh[48]; bb_where(c, id, wh, sizeof wh);
+    fprintf(stderr, "spinel: %s:%d:%d: warning: builtin `%s` called %s (%s): the run-time dispatch answers it, not the typed emitter\n",
             emit_file_path(c, (int)nt_int(nt, id, "node_file", 0)), (int)nt_int(nt, id, "node_line", 0),
-            (int)nt_int(nt, id, "node_col", 0) + 1, nt_str(nt, id, "name"), kt.p ? kt.p : "untyped");
+            (int)nt_int(nt, id, "node_col", 0) + 1, nt_str(nt, id, "name"), wh, kt.p ? kt.p : "untyped");
     free(kt.p);
     WhyOut o = { c, NULL, 0 };
-    bb_why(&o, recv);
+    bb_why(&o, recv, g_bb_argi[id] < 0 ? "receiver" : "argument");
   }
 }
 /* The warnings emission settles: --warn-widen's slots of the compiler's own
@@ -24981,7 +25066,7 @@ static int json_boxed_builtins(Compiler *c, Buf *b, int dn) {
   const NodeTable *nt = c->nt;
   bb_sort(c);
   for (int i = 0; i < g_bb_n; i++) {
-    int id = g_bb_ids[i], recv = nt_ref(nt, id, "receiver");
+    int id = g_bb_ids[i], recv = bb_subject(c, id);
     const char *name = nt_str(nt, id, "name");
     if (dn > 0) buf_puts(b, ",\n");
     buf_puts(b, "    {\"file\":\"");
@@ -24991,7 +25076,9 @@ static int json_boxed_builtins(Compiler *c, Buf *b, int dn) {
       if (eln > 0) buf_printf(b, ",\"end_line\":%d,\"end_col\":%d", eln, (int)nt_int(nt, id, "node_end_col", 0)); }
     buf_puts(b, ",\"severity\":\"warning\",\"kind\":\"boxed_builtin\",\"method\":\"");
     json_escape_into(b, name);
-    buf_puts(b, "\",\"receiver_kinds\":[");
+    if (g_bb_argi[id] < 0) buf_puts(b, "\",\"operand\":\"receiver\"");
+    else buf_printf(b, "\",\"operand\":\"argument\",\"argument\":%d", g_bb_argi[id] + 1);
+    buf_puts(b, ",\"kinds\":[");
     { TyKind k[8]; int born;
       int n = bb_kinds(c, recv, k, 8, &born);
       for (int j = 0; j < n; j++) {
@@ -25001,11 +25088,12 @@ static int json_boxed_builtins(Compiler *c, Buf *b, int dn) {
       } }
     buf_puts(b, "],\"message\":\"");
     Buf msg; memset(&msg, 0, sizeof msg);
-    buf_printf(&msg, "Spinel: builtin `%s` called on a boxed receiver: the run-time dispatch answers it, not the typed emitter", name);
+    { char wh[48]; bb_where(c, id, wh, sizeof wh);
+      buf_printf(&msg, "Spinel: builtin `%s` called %s: the run-time dispatch answers it, not the typed emitter", name, wh); }
     json_escape_into(b, msg.p ? msg.p : "");
     free(msg.p);
     buf_puts(b, "\",\"why\":[");
-    { WhyOut o = { c, b, 0 }; bb_why(&o, recv); }
+    { WhyOut o = { c, b, 0 }; bb_why(&o, recv, g_bb_argi[id] < 0 ? "receiver" : "argument"); }
     buf_puts(b, "]}");
     dn++;
   }
