@@ -11,3 +11,10 @@ x.store(:k, 1) if x.is_a?(Hash)
 p x.class
 t = [1, 2, 3]
 p t.values_at(0, 2)
+cache = { "a" => [1, 2] }
+v = cache["b"]
+v ||= []
+v << 3
+p v
+n = ARGV.size > 99 ? 1 : 2.5
+p n * 2

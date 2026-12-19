@@ -24813,8 +24813,37 @@ static int bb_add_kind(TyKind *k, int n, int cap, TyKind t) {
    origins (Compiler.norigin, the slots' SlotWhy) followed to where two
    concrete kinds met, or to the expression it was born at. Answers how
    many; *born is that node, -1 when the chain is lost. */
+/* The kind of a branch's value: its statements' last, or the node's own */
+static TyKind bb_tail_ty(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  for (int d = 0; d < 8 && id >= 0; d++) {
+    NodeKind k = nt_kind(nt, id);
+    if (k == NK_ElseNode) { id = nt_ref(nt, id, "statements"); continue; }
+    if (k == NK_StatementsNode) {
+      int nb = 0; const int *body = nt_arr(nt, id, "body", &nb);
+      if (nb <= 0) return TY_NIL;
+      id = body[nb - 1]; continue;
+    }
+    break;
+  }
+  return id >= 0 ? comp_ntype_settled(c, id) : TY_NIL;
+}
+/* An Array or Hash literal's element (value) kinds */
+static int bb_literal_kinds(Compiler *c, int lit, TyKind *k, int n, int cap) {
+  const NodeTable *nt = c->nt;
+  int ne = 0; const int *el = nt_arr(nt, lit, "elements", &ne);
+  for (int i = 0; i < ne; i++) {
+    int e = el[i];
+    if (nt_kind(nt, lit) == NK_HashNode) e = nt_kind(nt, e) == NK_AssocNode ? nt_ref(nt, e, "value") : -1;
+    if (e >= 0) n = bb_add_kind(k, n, cap, comp_ntype_settled(c, e));
+  }
+  return n;
+}
 static int bb_kinds(Compiler *c, int recv, TyKind *k, int cap, int *born) {
   int n = 0, id = recv;
+  /* the chain went from an element read to its container: the kinds are
+     the container's elements', not the container's */
+  int via_recv = 0;
   *born = -1;
   const NodeTable *nt = c->nt;
   for (int depth = 0; depth < 40 && id >= 0 && id < c->node_cap; depth++) {
@@ -24835,9 +24864,16 @@ static int bb_kinds(Compiler *c, int recv, TyKind *k, int cap, int *born) {
       }
     }
     if (lit >= 0) {
-      int ne = 0; const int *el = nt_arr(nt, lit, "elements", &ne);
-      for (int i = 0; i < ne; i++) n = bb_add_kind(k, n, cap, comp_ntype_settled(c, el[i]));
+      n = bb_literal_kinds(c, lit, k, n, cap);
       if (n > 0) { *born = lit; return n; }
+    }
+    /* `c ? a : b`, `if c then a else b end`: both branches */
+    if (nt_kind(nt, id) == NK_IfNode && c->norigin[id] != nt_ref(nt, id, "predicate")) {
+      TyKind a = bb_tail_ty(c, nt_ref(nt, id, "statements")), b = bb_tail_ty(c, nt_ref(nt, id, "subsequent"));
+      if (a != TY_POLY && b != TY_POLY) {
+        n = bb_add_kind(k, n, cap, a); n = bb_add_kind(k, n, cap, b);
+        if (n > 0) { *born = id; return n; }
+      }
     }
     const LocalVar *rl = why_read_slot(c, id);
     if (rl) {
@@ -24863,7 +24899,8 @@ static int bb_kinds(Compiler *c, int recv, TyKind *k, int cap, int *born) {
     }
     if (next == id || next < 0 || next >= c->node_cap) {
       TyKind t = comp_ntype_settled(c, id);
-      n = bb_add_kind(k, n, cap, t);
+      if (via_recv && (nt_kind(nt, id) == NK_ArrayNode || nt_kind(nt, id) == NK_HashNode)) n = bb_literal_kinds(c, id, k, n, cap);
+      else if (!(via_recv && ty_degraded(t))) n = bb_add_kind(k, n, cap, t);
       const SlotWhy *rw = why_return_of(c, id);
       if (rw) {
         n = bb_add_kind(k, n, cap, rw->then);
@@ -24873,6 +24910,7 @@ static int bb_kinds(Compiler *c, int recv, TyKind *k, int cap, int *born) {
       *born = id;
       return n;
     }
+    if (nt_kind(nt, id) == NK_CallNode && next == nt_ref(nt, id, "receiver")) via_recv = 1;
     id = next;
   }
   return n;
