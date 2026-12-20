@@ -7945,6 +7945,7 @@ static int infer_range_lazy_call(Compiler *c, int id, const NodeTable *nt, const
       int rn = nt_paren_single(nt, recv);
       if (rn >= 0 && nt_kind(nt, rn) == NK_RangeNode) {
         int lo = nt_ref(nt, rn, "left");
+        if (lo >= 0) lo = nt_paren_single(nt, lo);   /* ((nil)..5) */
         if (lo < 0 || nt_kind(nt, lo) == NK_NilNode) { *out = TY_POLY; return 1; }
       }
     }
