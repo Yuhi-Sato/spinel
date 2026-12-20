@@ -9406,9 +9406,18 @@ static void emit_case_in(Compiler *c, int id, Buf *b, int indent, int tail) {
           }
           /* ImaginaryNode: `when 0i` -- Complex(0,imag); integer matches only if imag==0 */
           else if (cnk == NK_ImaginaryNode) {
+            /* the imaginary part is zero: 0i, 0.0i, 0ri. Only an IntegerNode
+               carries its number in "value"; a Float's is its text and a
+               Rational's its numerator, which read as 0 from "value". */
             int numnode = nt_ref(nt, conds[j], "numeric");
-            long long imval = numnode >= 0 ? (long long)nt_int(nt, numnode, "value", 0) : -1;
-            if (imval == 0) buf_printf(b, "(_t%d == 0LL)", t);
+            NodeKind numk = numnode >= 0 ? nt_kind(nt, numnode) : NK_NilNode;
+            const char *fv = numk == NK_FloatNode ? nt_content(nt, numnode) : NULL;
+            const char *rv = numk == NK_RationalNode ? nt_str(nt, numnode, "rat_num") : NULL;
+            int zero = numk == NK_IntegerNode ? nt_int(nt, numnode, "value", 0) == 0
+                     : numk == NK_FloatNode ? fv && strtod(fv, NULL) == 0.0
+                     : numk == NK_RationalNode ? rv && !nt_int(nt, numnode, "rat_big", 0) && atoll(rv) == 0
+                     : 0;
+            if (zero) buf_printf(b, "(_t%d == 0LL)", t);
             else buf_puts(b, "0");
           }
           else {
