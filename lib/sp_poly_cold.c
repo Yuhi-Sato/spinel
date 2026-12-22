@@ -20554,6 +20554,7 @@ sp_RbVal sp_orange_min(const sp_ObjRange *r) {
   return r->first;
 }
 sp_RbVal sp_orange_max(const sp_ObjRange *r) {
+  SP_GC_ROOT(r);   /* <=> and succ are the program's: they may allocate */
   if (r->last.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
   if (r->excl) {
     if (r->first.tag == SP_TAG_NIL) sp_raise_cls("RangeError", "cannot get the maximum of beginless range with custom comparison method");

@@ -6525,7 +6525,7 @@ int emit_collect_expr(Compiler *c, int id, Buf *b) {
     { Scope *csc3 = comp_scope_of(c, block); int ncl = 0;
       const char *const *cls3 = nt_scope_locals(nt, block, &ncl);
       for (int li = 0; csc3 && li < ncl; li++) { LocalVar *cl = scope_local(csc3, cls3[li]); if (cl && cl->is_cell) celled2 = 1; } }
-    const char *root2 = celled2 ? " SP_GC_ROOT_RBVAL(lv_%s);" : "";
+    const char *root2 = " SP_GC_ROOT_RBVAL(lv_%s);";
     if (gather2) {
       char vals[160];
       snprintf(vals, sizeof vals, "sp_yielded_args(_t%d, sp_poly_yield_step(_t%d, _t%d, _t%d, sp_poly_iter_elem))",
