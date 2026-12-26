@@ -8355,7 +8355,8 @@ typedef enum {
   IWCU_FILL_ARGS,
   IWCU_FILL_MAP_BLOCK,
   IWCU_FETCH_AREF,
-  IWCU_INDEX_OP
+  IWCU_INDEX_OP,
+  IWCU_COMPARE_BY_ID
 } IwcuKind;
 
 enum {
@@ -8620,6 +8621,7 @@ static unsigned char iwcu_call_kind(const NodeTable *nt, int id, const char *nm,
   else if (sp_streq(nm, "concat") && an >= 1) return IWCU_CONCAT;
   else if (sp_streq(nm, "replace") && an == 1) return IWCU_REPLACE;
   else if (sp_streq(nm, "default_proc=") && an == 1) return IWCU_DEFAULT_PROC;
+  else if (sp_streq(nm, "compare_by_identity") && an == 0 && blk < 0) return IWCU_COMPARE_BY_ID;
   else if (sp_streq(nm, "[]=") && an == 2) return IWCU_ASET2;
   else if (sp_streq(nm, "store") && an == 2) return IWCU_STORE;
   else if (is_hash_default_setter(nm) && an == 1 && nt_kind(nt, argv[0]) != NK_NilNode) return IWCU_DEFAULT_SET;
@@ -9104,6 +9106,16 @@ static int iwcu_classify_write(Compiler *c, const NodeTable *nt, const IvarWrite
         int keys = name && sp_streq(name, "transform_keys!");
         *changed |= widen_hash_arg_for_store(c, recv, keys ? TY_POLY : TY_UNKNOWN, keys ? TY_UNKNOWN : TY_POLY);
       }
+      return 0;
+    }
+    /* Hash#compare_by_identity: only the general Hash and the Symbol-keyed one carry the identity mode, which then
+       goes with the Hash wherever it is held: the Hashes the receiver can be are built as the general one, as a
+       store of a key and a value of any kind through it widens them */
+    else if (ek == IWCU_COMPARE_BY_ID) {
+      if (recv < 0) return 0;
+      TyKind rt = infer_type(c, recv);
+      if ((ty_is_hash(rt) && rt != TY_POLY_POLY_HASH && rt != TY_SYM_POLY_HASH) || rt == TY_POLY)
+        *changed |= widen_hash_arg_for_store(c, recv, TY_POLY, TY_POLY);
       return 0;
     }
     else if (ek == IWCU_MERGE_BANG) {
@@ -9899,7 +9911,12 @@ static int infer_write_container_usage(Compiler *c, const NodeTable *nt, int nfb
     const IwcuEntry *ent = &g_iwcu_cache.entries[ci];
     int id = ent->id;
     NodeKind ty_k = nt_kind(nt, id);
-    if (ty_k == NK_NONE || (nt_int(nt, id, "dyn_arm", 0) && !dyn_arm_boxed_local(c, id) && !nt_str(nt, id, "bang_splice"))) continue;
+    /* (a send's arm stores nothing of its own, but a transform_keys! or
+       transform_values! arm lowered to its replace splice, whose Hash the
+       receiver must be able to hold, as the call written does; and a compare_by_identity arm, which sets the mode
+       of the Hash the receiver holds when the name is that one) */
+    if (ty_k == NK_NONE || (nt_int(nt, id, "dyn_arm", 0) && !dyn_arm_boxed_local(c, id) && !nt_str(nt, id, "bang_splice") &&
+                            ent->kind != IWCU_COMPARE_BY_ID)) continue;
     if (ent->arysub_copy && widen_hashsub_copy_answer(c, id)) changed = 1;
     IwcuKind ek = (IwcuKind)ent->kind;
     if (ek == IWCU_ARYSUB_ONLY) continue;
