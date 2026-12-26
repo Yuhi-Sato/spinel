@@ -239,6 +239,21 @@ static int method_defaults_yield(Compiler *c, int mi) {
     if (m->pdefault && m->pdefault[i] >= 0) nt_walk_preorder(c->nt, m->pdefault[i], default_yield_walk, &hit);
   return hit;
 }
+/* For an arm of a class-value dispatch that calls class method mi with the
+   defaults it omits: where a default yields (`def self.read(x = yield(7))`),
+   the yield is to the block the call hands the method, which *blk_tmp holds
+   once hoisted, and the default reads its class as cls. *on says the state
+   was entered; the caller leaves it (arm_dflt_leave) after the arguments. */
+static ArmDflt cmethod_arm_yield_default(Compiler *c, int id, int mi, int *blk_tmp, const char *cls, Buf *dbk, int *on) {
+  Scope *ks = mi >= 0 ? &c->scopes[mi] : NULL;
+  *on = ks && method_defaults_yield(c, mi) && ks->blk_param && ks->blk_param[0] && !ks->yields;
+  if (!*on) return g_arm_dflt;
+  if (*blk_tmp < 0) *blk_tmp = hoist_call_block_proc(c, id);
+  emit_cmethod_block_arg(c, id, ks, *blk_tmp, dbk);
+  const char *bp = dbk->p ? dbk->p : "NULL";
+  if (!strncmp(bp, ", ", 2)) bp += 2;
+  return arm_dflt_proc_enter(cls, ks, bp);
+}
 int ctor_struct_proc_block(Compiler *c, int id, int ci) {
   if (!c->classes[ci].is_struct) return 0;
   int blk = nt_ref(c->nt, id, "block");
@@ -3251,7 +3266,12 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     const char *lead = rarm8 ? emit_cmethod_class_value_arg(c, cmi8[i], rcls8, &cb) : emit_cmethod_self_cls_arg(c, cmi8[i], ccls8[i], rcls8, &cb);
     ArgLayout L;
     poly_arm_layout(c, ks, &pargs, &L);
+    Buf dbk = {0};
+    int ydef = 0;
+    ArmDflt sv_ad = cmethod_arm_yield_default(c, id, cmi8[i], &blk_tmp, rcls8, &dbk, &ydef);
     emit_poly_arm_args(c, ks, ks, &L, &pargs, NULL, lead, &pre, &cb);
+    if (ydef) arm_dflt_leave(sv_ad);
+    free(dbk.p);
     arg_layout_free(&L);
     emit_cmethod_block_arg(c, id, ks, blk_tmp, &cb);
     buf_puts(&cb, ")");
@@ -15552,13 +15572,19 @@ int emit_boxed_to_ary(Compiler *c, int id, int op, int src, Buf *b, int indent) 
   free(vs);
   return t;
 }
+/* The test that boxed v is of class k: an instance of a subclass of a builtin
+   is boxed as that builtin, and its box is asked for its class */
+static void emit_to_ary_cls_test(Compiler *c, const char *v, int k, Buf *b) {
+  if (c->classes[k].ary_root > 0) buf_printf(b, "sp_bsub_cls_of(%s) == %d", v, k);
+  else buf_printf(b, "%s.cls_id == %d", v, k);
+}
 /* The test opening the conversion of the classes ks[i] whose vs[i] is
    the table's */
-static void emit_boxed_to_ary_table_test(const int *ks, const CplanToAry *vs, int n, const char *guard, const char *v, Buf *b, int indent) {
+static void emit_boxed_to_ary_table_test(Compiler *c, const int *ks, const CplanToAry *vs, int n, const char *guard, const char *v, Buf *b, int indent) {
   emit_indent(b, indent);
   buf_printf(b, "if (%s%s.tag == SP_TAG_OBJ && (", guard, v);
   for (int i = 0, q = 0; i < n; i++)
-    if (vs[i].how == CTA_TABLE) buf_printf(b, "%s%s.cls_id == %d", q++ ? " || " : "", v, ks[i]);
+    if (vs[i].how == CTA_TABLE) { if (q++) buf_puts(b, " || "); emit_to_ary_cls_test(c, v, ks[i], b); }
   buf_puts(b, ")");
 }
 /* The test opening the conversion of the nentry classes ks[i] whose vs[i]
@@ -15577,7 +15603,7 @@ static void emit_boxed_to_ary_entry_test(Compiler *c, const int *ks, const Cplan
   if (nother >= nentry) {
     buf_puts(b, "(");
     for (int i = 0, q = 0; i < n; i++)
-      if (vs[i].how == CTA_ENTRY) buf_printf(b, "%s%s.cls_id == %d", q++ ? " || " : "", v, ks[i]);
+      if (vs[i].how == CTA_ENTRY) { if (q++) buf_puts(b, " || "); emit_to_ary_cls_test(c, v, ks[i], b); }
     buf_puts(b, ") && ");
   }
   else if (nother > 0) {
@@ -15585,7 +15611,8 @@ static void emit_boxed_to_ary_entry_test(Compiler *c, const int *ks, const Cplan
     for (int j = 0, i = 0, q = 0; j < es->n; j++) {
       while (i < n && ks[i] < es->cls[j]) i++;
       if (i < n && ks[i] == es->cls[j] && vs[i].how == CTA_ENTRY) continue;
-      buf_printf(b, "%s%s.cls_id == %d", q++ ? " || " : "", v, es->cls[j]);
+      if (q++) buf_puts(b, " || ");
+      emit_to_ary_cls_test(c, v, es->cls[j], b);
     }
     buf_puts(b, ") && ");
   }
@@ -15607,7 +15634,7 @@ void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const CplanToAry *vs, in
   /* (an unrooted v holds the answer through a rooted temp) */
   const char *open = rooted ? "" : "{ sp_RbVal _sp_ta = ", *close = rooted ? ";" : "; SP_GC_ROOT_RBVAL(_sp_ta); ";
   if (count[CTA_TABLE] > 0) {
-    emit_boxed_to_ary_table_test(ks, vs, n, guard, v, b, indent);
+    emit_boxed_to_ary_table_test(c, ks, vs, n, guard, v, b, indent);
     if (rooted) buf_printf(b, ") %s = sp_poly_ary_operand(%s);\n", v, v);
     else buf_printf(b, ") %ssp_poly_ary_operand(%s)%s%s = _sp_ta; }\n", open, v, close, v);
   }
@@ -15629,7 +15656,9 @@ void emit_boxed_to_ary_arms(Compiler *c, const int *ks, const CplanToAry *vs, in
     }
     else if (comp_ary_is_str(c, ks[i])) buf_printf(b, "if (%ssp_rbval_is_string(%s) && sp_bsub_cls_of(%s) == %d) ", guard, v, v, ks[i]);
     else {
-      buf_printf(b, "if (%s%s.tag == SP_TAG_OBJ && %s.cls_id == %d && %s.v.p", guard, v, v, ks[i], v);
+      buf_printf(b, "if (%s%s.tag == SP_TAG_OBJ && ", guard, v);
+      emit_to_ary_cls_test(c, v, ks[i], b);
+      buf_printf(b, " && %s.v.p", v);
       /* (a conditional def's: only where a version is defined, the value staying itself elsewhere) */
       if (vs[i].live) {
         buf_puts(b, " && ");
@@ -23792,7 +23821,12 @@ static void emit_boxed_cmethod_arm(Compiler *c, int id, const char *nm, const CM
      candidate's refusal raised for another's value. */
   Buf apre; memset(&apre, 0, sizeof apre);
   CgPre sv_pre = cg_pre_enter(&apre, g_indent);
+  Buf dbk = {0};
+  int ydef = 0;
+  ArmDflt sv_ad = cmethod_arm_yield_default(c, id, ksym, &blk_tmp, rcls, &dbk, &ydef);
   emit_args_filled(c, ksym, nt_ref(c->nt, id, "arguments"), leadk, &cb);
+  if (ydef) arm_dflt_leave(sv_ad);
+  free(dbk.p);
   emit_cmethod_block_arg(c, id, &c->scopes[ksym], blk_tmp, &cb);
   cg_pre_leave(sv_pre);
   buf_puts(&cb, ")");
@@ -32778,7 +32812,7 @@ static int bind_arg_isa_builtin(Compiler *c, int arg, TyKind ot, const char *own
         return -1;
       }
     }
-    an = an ? an : ot == TY_BOOL ? "TrueClass" : builtin_class_of_type(ot);
+    an = an ? an : root_receiver_class(ot);
     /* a value typed bool is a true or a false: the run answers which */
     if (ot == TY_BOOL && (sp_streq(own, "TrueClass") || sp_streq(own, "FalseClass"))) return 1;
   }

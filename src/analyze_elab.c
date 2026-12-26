@@ -20773,35 +20773,65 @@ static int lr_is_plain_decl_word(const char *nm) {
   return vis && vis != BVIS_MODULE_FUNCTION;
 }
 
-/* Can `nm` define, remove, alias, load, or indirectly invoke a hook or plain-decl word? */
+/* Can `nm` define, remove, alias, or indirectly invoke a hook or plain-decl word? */
 static int lr_is_meta_decl_op(const char *nm) {
   return nm && (is_method_naming_call(nm) || is_code_eval_name(nm) || is_send_family(nm) ||
                 is_method_object_maker(nm) || is_enumerator_maker(nm) || is_to_proc_name(nm) ||
-                is_reduce_alias(nm) || is_file_load_name(nm) || is_const_set_name(nm) ||
-                is_remove_const_name(nm) || is_autoload_name(nm) || is_const_visibility_name(nm));
+                is_reduce_alias(nm) || is_const_set_name(nm) || is_remove_const_name(nm) ||
+                is_autoload_name(nm) || is_const_visibility_name(nm));
 }
 
-/* Fail closed unless `id` is a plain SymbolNode whose name is not a meta-decl op. */
-static int lr_sym_is_meta_op(const NodeTable *nt, int id) {
-  const char *nm = id >= 0 && nt_kind(nt, id) == NK_SymbolNode ? vis_arg_name(nt, id) : NULL;
-  return !nm || lr_is_meta_decl_op(nm);
+/* Is nm a word that gives, takes or renames a method, runs a text, or changes what a constant reads as? */
+static int lr_is_decl_change_word(const char *nm) {
+  return is_method_naming_call(nm) || is_code_eval_name(nm) || is_const_set_name(nm) || is_remove_const_name(nm) ||
+         is_autoload_name(nm) || is_const_visibility_name(nm);
+}
+
+/* Does a Symbol or String literal of the program spell such a word?
+   A name the program computes can be such a word only where one does: a call by a name put together at run time answers
+   none of them (it is refused, or raises NoMethodError). */
+static int lr_meta_word_spelled(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s) if (lr_is_decl_change_word(nt_str(nt, s, "value"))) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, s) if (lr_is_decl_change_word(nt_str(nt, s, "content"))) return 1;
+  return 0;
+}
+
+/* May the name node `id` gives be a meta-decl op: by what a literal spells, for any other by `spelled`
+   (lr_meta_word_spelled)? */
+static int lr_arg_is_meta_op(const NodeTable *nt, int id, int spelled) {
+  const char *nm = id >= 0 ? vis_arg_name(nt, id) : NULL;
+  return nm ? lr_is_meta_decl_op(nm) : spelled;
+}
+
+/* May super call `id` reach a builtin meta-decl op? It calls the name of the def it stands in; one in no def (a
+   define_method block's) may stand in any. A copy a pass made stands where the node it copies does, and a node hung
+   nowhere never runs. */
+static int lr_super_is_meta_op(Compiler *c, int id) {
+  int n;
+  const int *par = elab_node_parents(c, &n);
+  for (;;) {
+    int d = lr_body_enclosing_def(c->nt, par, n, id), o = nt_clone_source(c->nt, id);
+    if (d >= 0) return lr_is_meta_decl_op(nt_str(c->nt, d, "name"));
+    if (o < 0 || o >= id) return id >= n || par[id] >= 0;
+    id = o;
+  }
 }
 
 /* Can any AST-level undef/remove/alias/eval/send/method-object/to_proc/reduce/super
    form alter or remove a plain-decl word or define a hook dynamically without
    showing up in r->names / r->defs_computed? Follows the pattern of lr_own_def_stays. */
-static int lr_decl_words_unstable(const NodeTable *nt, const LoadRecord *r) {
-  int has_super = 0;
-  NT_FOREACH_KIND(nt, NK_SuperNode, s) { (void)s; has_super = 1; break; }
-  if (!has_super)
-    NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, s) { (void)s; has_super = 1; break; }
-  if (has_super) {
-    for (int i = 0; i < r->nnames; i++)
-      if (lr_is_meta_decl_op(r->names[i])) return 1;
+static int lr_decl_words_unstable(Compiler *c, const LoadRecord *r) {
+  const NodeTable *nt = c->nt;
+  int meta = 0;
+  for (int i = 0; i < r->nnames && !meta; i++) meta = lr_is_meta_decl_op(r->names[i]);
+  if (meta) {
+    NT_FOREACH_KIND(nt, NK_SuperNode, s) if (lr_super_is_meta_op(c, s)) return 1;
+    NT_FOREACH_KIND(nt, NK_ForwardingSuperNode, s) if (lr_super_is_meta_op(c, s)) return 1;
   }
+  int spelled = lr_meta_word_spelled(nt);
   NT_FOREACH_KIND(nt, NK_BlockArgumentNode, ba) {
     int ex = nt_ref(nt, ba, "expression");
-    if (ex >= 0 && lr_sym_is_meta_op(nt, ex)) return 1;
+    if (ex >= 0 && lr_arg_is_meta_op(nt, ex, spelled)) return 1;
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
     int nn = nt_ref(nt, a, "new_name"), on = nt_ref(nt, a, "old_name");
@@ -20823,37 +20853,28 @@ static int lr_decl_words_unstable(const NodeTable *nt, const LoadRecord *r) {
     const int *av = nt_call_args(nt, b, &ac);
     if (!m) {
       const char *cm = nt_str(nt, b, "name");
-      if (cm && is_send_family(cm)) return 1;
+      if (spelled && cm && is_send_family(cm)) return 1;
       continue;
     }
-    if (u > 0 && is_file_load_name(m)) return 1;
-    if (is_const_set_name(m) || is_remove_const_name(m) || is_autoload_name(m) || is_const_visibility_name(m)) return 1;
     if (is_to_proc_name(m)) {
-      if (lr_sym_is_meta_op(nt, nt_ref(nt, b, "receiver"))) return 1;
+      if (lr_arg_is_meta_op(nt, nt_ref(nt, b, "receiver"), spelled)) return 1;
       continue;
     }
     if (is_reduce_alias(m) && ac > u) {
       int blk = nt_ref(nt, b, "block");
       if (ac > u + 1 || blk < 0 || nt_kind(nt, blk) != NK_BlockNode ||
           nt_kind(nt, av[u]) == NK_SplatNode || nt_kind(nt, av[u]) == NK_ForwardingArgumentsNode) {
-        if (lr_sym_is_meta_op(nt, av[ac - 1])) return 1;
+        if (lr_arg_is_meta_op(nt, av[ac - 1], spelled)) return 1;
       }
       continue;
     }
     if (is_enumerator_maker(m)) {
-      if (ac > u) {
-        const char *a = vis_arg_name(nt, av[u]);
-        if (!a || lr_is_meta_decl_op(a)) return 1;
-      }
+      if (ac > u && lr_arg_is_meta_op(nt, av[u], spelled)) return 1;
       continue;
     }
     if (is_code_eval_name(m) && ac > u) return 1;
     if (is_method_object_maker(m)) {
-      if (ac <= u) return 1;
-      for (int i = u; i < ac; i++) {
-        const char *a = vis_arg_name(nt, av[i]);
-        if (!a || lr_is_meta_decl_op(a)) return 1;
-      }
+      for (int i = u; i < ac; i++) if (lr_arg_is_meta_op(nt, av[i], spelled)) return 1;
       continue;
     }
     if (!is_method_naming_call(m)) continue;
@@ -20932,6 +20953,25 @@ static int lr_plain_decl(Compiler *c, int cls, int n) {
     if (!(nt_kind(nt, av[i]) == NK_DefNode && nt_ref(nt, av[i], "receiver") < 0)) return 0;
   return 1;
 }
+static int lr_is_warning(const char *s) { return s && sp_streq(s, "Warning"); }
+/* May a warning CRuby gives of a declaration (a constant written twice) run a method of the program's: does it have a
+   `warn`, and name Warning, whose method the interpreter calls? (a logger's `warn` is no such method) */
+static int lr_warning_runs_code(const Compiler *c) {
+  const NodeTable *nt = c->nt;
+  if (!lr_defines(c->lrec, "warn")) return 0;
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, r) if (lr_is_warning(nt_str(nt, r, "name"))) return 1;
+  NT_FOREACH_KIND(nt, NK_ConstantPathNode, p) if (lr_is_warning(nt_str(nt, p, "name"))) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, s) if (lr_is_warning(nt_str(nt, s, "value"))) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, s) if (lr_is_warning(nt_str(nt, s, "content"))) return 1;
+  return 0;
+}
+/* Does the program call autoload? A constant an include names may then run a file. No other load runs one inside a
+   statement lr_plain_decl takes, and one of a file the compiler did not read runs nothing: the program stops there. */
+static int lr_autoloads(Compiler *c) {
+  int u;
+  NT_FOREACH_KIND(c->nt, NK_CallNode, id) if (is_autoload_name(call_sent_name(c->nt, id, &u))) return 1;
+  return 0;
+}
 /* The record's first instance of each class (rinst), moved past the
    declarations its first body starts with: they run no code, so no object
    of the class is made ahead of the first statement after them, whatever
@@ -20941,9 +20981,9 @@ static int lr_plain_decl(Compiler *c, int cls, int n) {
 static void lr_rta_past_decls(Compiler *c) {
   LoadRecord *r = c->lrec;
   if (r->names_any || r->names_def_any || r->nanon || r->defs_computed ||
-      g_require_unread || elab_runs_unseen(c) || c->nt->has_cext_decls || c->n_cext_extensions ||
-      lr_defines(r, "inherited") || lr_defines(r, "const_added") || lr_defines(r, "warn") ||
-      lr_decl_words_unstable(c->nt, r)) return;
+      lr_autoloads(c) || c->nt->has_cext_decls || c->n_cext_extensions ||
+      lr_defines(r, "inherited") || lr_defines(r, "const_added") || lr_warning_runs_code(c) ||
+      lr_decl_words_unstable(c, r)) return;
   for (int k = 0; k < c->nclasses; k++) {
     const LrClass *kc = lr_class(r, k);
     int head = kc && kc->nopen ? kc->open[0].node : -1, n = 0;
@@ -29975,6 +30015,177 @@ static int lr_hook_param_defaults(NodeTable *nt, int dn, int clone) {
   return clone;
 }
 
+/* May the program define a method named `new` anywhere: a `def self.new`
+   or `def new`, or a Symbol or String `new` (`alias new make`,
+   `define_singleton_method(:new)`)? Such a `new` can return any object, the
+   base too. */
+static int lr_program_defines_new(const NodeTable *nt) {
+  static const NodeTable *memo_nt;
+  static int memo_count = -1, memo_ans;
+  if (memo_nt == nt && memo_count == nt->count) return memo_ans;
+  int ans = 0;
+  for (int i = 0; i < nt->count && !ans; i++) {
+    NodeKind k = nt_kind(nt, i);
+    const char *v = k == NK_SymbolNode ? nt_str(nt, i, "value") : k == NK_StringNode ? nt_str(nt, i, "content") : NULL;
+    if ((k == NK_DefNode && nt_name_is(nt, i, SYM_NEW)) || (v && sp_streq(v, "new"))) ans = 1;
+  }
+  memo_nt = nt, memo_count = nt->count, memo_ans = ans;
+  return ans;
+}
+/* Is node v a bare `Const.new(...)` call with no block (`Recorder.new`),
+   in a program that defines no method named `new`? Its value is a new
+   object, another object than the base. A call on that value
+   (`Recorder.new.class`, `Recorder.new.then { base }`) may return the base,
+   so it is not accepted. */
+static int lr_value_is_new_object(const NodeTable *nt, int v) {
+  if (v < 0 || nt_kind(nt, v) != NK_CallNode || !nt_name_is(nt, v, SYM_NEW)) return 0;
+  if (nt_ref(nt, v, "block") >= 0) return 0;
+  int r = nt_ref(nt, v, "receiver");
+  if (r < 0) return 0;
+  NodeKind rk = nt_kind(nt, r);
+  if (rk != NK_ConstantReadNode && rk != NK_ConstantPathNode) return 0;
+  return !lr_program_defines_new(nt);
+}
+/* In the copy's statements ids[0..n), does local nm get only values from
+   `new` calls? It must have at least one write, every write must have a
+   value that lr_value_is_new_object accepts, and no other node (a block
+   parameter, a multiple assignment, an operator write) may give it a value.
+   Any node that has the name nm counts as such a node, except a read, a
+   method call (`r.r`) and a def, which bind no local. */
+static int lr_local_holds_new_object(const NodeTable *nt, int node, const char *nm, int *writes) {
+  if (node < 0) return 1;
+  NodeKind k = nt_kind(nt, node);
+  if (k != NK_LocalVariableReadNode && k != NK_CallNode && k != NK_DefNode) {
+    const char *nn = nt_str(nt, node, "name");
+    if (nn && sp_streq(nn, nm)) {
+      if (k != NK_LocalVariableWriteNode || !lr_value_is_new_object(nt, nt_ref(nt, node, "value")))
+        return 0;
+      (*writes)++;
+    }
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (!lr_local_holds_new_object(nt, ch, nm, writes)) return 0;
+  return 1;
+}
+/* Is receiver node rv of a definer call one that may be a class or module?
+   Only a receiver that lr_value_is_new_object accepts
+   (`Recorder.new.alias_method(:event)`), or a local that only gets values
+   it accepts (`r = Recorder.new; r.alias_method(:event)`), is another
+   object, whose method of the name defines nothing in the base.
+   Any other receiver may be the base: the hook's `base` reads are already
+   the class's constant here (incl_subst), and a constant may name the
+   class. */
+static int lr_definer_recv_may_be_base(const NodeTable *nt, int rv, const int *ids, int n) {
+  for (int k = 0; k < 64 && rv >= 0; k++) {
+    NodeKind rk = nt_kind(nt, rv);
+    if (rk == NK_LocalVariableReadNode) {
+      const char *nm = nt_str(nt, rv, "name");
+      int writes = 0;
+      if (!nm) return 1;
+      for (int q = 0; q < n; q++)
+        if (!lr_local_holds_new_object(nt, ids[q], nm, &writes)) return 1;
+      return writes == 0;
+    }
+    if (rk == NK_ParenthesesNode) {
+      int b = nt_ref(nt, rv, "body");
+      int bn = 0;
+      const int *bb = b >= 0 && nt_kind(nt, b) == NK_StatementsNode ? nt_arr(nt, b, "body", &bn) : NULL;
+      if (!bb || bn != 1) return 1;
+      rv = bb[0];
+      continue;
+    }
+    return !lr_value_is_new_object(nt, rv);
+  }
+  return 1;
+}
+/* Does node, a statement of a mixin hook's copy ids[0..n), define a
+   method: a def, or a definer call (`define_method`, `attr_*`,
+   `alias_method`) on a receiver that may be the base? */
+static int lr_splice_defines(const NodeTable *nt, int node, const int *ids, int n) {
+  if (node < 0) return 0;
+  NodeKind k = nt_kind(nt, node);
+  if (k == NK_DefNode || k == NK_AliasMethodNode) return 1;
+  if (k == NK_CallNode) {
+    const char *nm = nt_str(nt, node, "name");
+    if (nm && (is_define_method_name(nm) || is_attr_name(nm) || is_alias_method_name(nm)) &&
+        lr_definer_recv_may_be_base(nt, nt_ref(nt, node, "receiver"), ids, n))
+      return 1;
+  }
+  int ch;
+  for (NtChildIter ci = nt_children(nt, node); nt_child_next(nt, &ci, &ch); )
+    if (lr_splice_defines(nt, ch, ids, n)) return 1;
+  return 0;
+}
+/* A mixin hook's copy goes where the mixin is. Where the mixin's statement
+   may not run, the walk gives the copy's defs version cells, so a reader
+   asks whether the mixin ran. One place misses that, and a def the copy holds
+   answers as if the mixin had run: an iterator's block (`3.times { |i|
+   include M if i == 5 }`, whose copy's def is taken as the block's, which
+   runs). A feature hook's copy (`append_features` that
+   calls super, then defines) gets no cells at all, and neither does a copy
+   under any other construct than `if`/`unless` (a case arm, a loop, a begin
+   body with a rescue) or a copy made inside another hook's copy. Such a
+   copy is refused there. */
+/* Does the path from mixin statement node up to its frame's body (or the
+   file's top level) pass only
+   through statement lists, `if`/`unless` arms and `begin` bodies with no
+   rescue? Those are the conditions whose copies get cells. */
+static int lr_mixin_under_ifs_only(const NodeTable *nt, int node, int frame) {
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int p = par[node]; p >= 0 && p != frame; p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_StatementsNode || k == NK_IfNode || k == NK_UnlessNode || k == NK_ElseNode ||
+        k == NK_ParenthesesNode)
+      continue;
+    if (k == NK_BeginNode && nt_ref(nt, p, "rescue_clause") < 0) continue;
+    if (nt_is_class_or_mod_kind(k) || k == NK_ProgramNode) return 1;
+    return 0;
+  }
+  return 1;
+}
+/* Does the path from mixin statement node up to its frame's body pass only
+   through statement lists and the blocks of iterator calls, none of whose
+   bodies jumps (`next`, `break`, `redo`)? With a record that says each block
+   surely runs (no skip, not unsure) and no condition on the path, the mixin
+   surely runs, once or more (`2.times { include M }`), so the copy's defs are
+   there as the walk takes them. */
+static int lr_mixin_in_sure_blocks(const NodeTable *nt, int node, int frame) {
+  const int *par = nt_parents((NodeTable *)nt);
+  int ch = node;
+  for (int p = par[node]; p >= 0 && p != frame; ch = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_StatementsNode || k == NK_ParenthesesNode) continue;
+    if (k == NK_BlockNode) {
+      if (lr_jumps(nt, nt_ref(nt, p, "body"))) return 0;
+      continue;
+    }
+    if (k == NK_CallNode && ch == nt_ref(nt, p, "block")) continue;
+    if (nt_is_class_or_mod_kind(k) || k == NK_ProgramNode) return 1;
+    return 0;
+  }
+  return 1;
+}
+static void lr_splice_defs_need_run(Compiler *c, int node, int feat, const int *ids, int n) {
+  const LrStmt *st = lr_stmt_of(c->lrec, node);
+  if (!st || !(st->fmay || st->fpartial || st->bmay)) return;
+  if (!st->blk && !feat && nt_int(c->nt, node, "mixin_hook_frame", -1) < 0 &&
+      lr_mixin_under_ifs_only(c->nt, node, st->frame >= 0 ? c->lrec->st[st->frame].node : -1)) return;
+  if (st->blk && !st->skip && !st->unsure && !st->fmay && !st->bmay && !feat &&
+      nt_int(c->nt, node, "mixin_hook_frame", -1) < 0 &&
+      lr_mixin_in_sure_blocks(c->nt, node, st->frame >= 0 ? c->lrec->st[st->frame].node : -1)) return;
+  for (int q = 0; q < n; q++)
+    if (lr_splice_defines(c->nt, ids[q], ids, n))
+      unsupported_feature(c, node, st->blk
+        ? "a mixin hook that defines a method, for a mixin in a block that may not run it: the method "
+          "would be there whether the mixin ran or not"
+        : feat
+        ? "an append_features or prepend_features hook that defines a method, for a mixin under a "
+          "condition only the run time decides: the method would be there whether the mixin ran or not"
+        : "a mixin hook that defines a method, for a mixin that may not run, other than one under a plain "
+          "`if` or `unless` of a class body or the top level (a case arm, a loop, a block, a begin body with a "
+          "rescue, a value, or another hook): the method would be there whether the mixin ran or not");
+}
 static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, LoadPoint p, LrSpans *out) {
   if (v->cls >= 0 && lr_in_kept_block(c, node, v->cls, p)) return 0;
   NodeTable *nt = (NodeTable *)c->nt;
@@ -30284,6 +30495,7 @@ static int lr_fire_mixin(Compiler *c, const LrEvent *v, int node, int frame, Loa
     if (is_sclass) incl_give_sclass_self(nt, ids[q], sclass_of);
     else incl_give_self(c, nt, ids[q], target_cls);
   }
+  lr_splice_defs_need_run(c, node, feat, ids, n);
   if (wrap_splice) {
     if (n <= 0) { free(ids); free(fr); return feat; }
     int is_mod = !main_inc && comp_class_is_module(c, &c->classes[v->cls]);
