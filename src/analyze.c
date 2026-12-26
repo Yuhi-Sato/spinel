@@ -50724,30 +50724,32 @@ static int psb_call_may_reach(Compiler *c, int call, const Scope *sc) {
    calls pass converts as any other. */
 static int psb_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth);
-/* The argument at pos of the call that opened the current guess (spec_call), when it is a call of sc's name. */
-static void psb_opener_arg(Compiler *c, const Scope *sc, int pos, int elems, PsbSyms *s, int depth) {
+/* The argument at pos of the call that opened the current guess (spec_call), when it is a call of sc's name: 0 where it
+   is a call of another name, whose argument the calls of sc's name hand on */
+static int psb_opener_arg(Compiler *c, const Scope *sc, int pos, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   int call = s->spec_call;
-  if (call < 0 || call >= nt->count || nt_kind(nt, call) != NK_CallNode) return;
+  if (call < 0 || call >= nt->count || nt_kind(nt, call) != NK_CallNode) return 1;
   const char *cnm = nt_str(nt, call, "name");
-  if (!cnm || !(sp_streq(cnm, sc->name) || (sp_streq(sc->name, "initialize") && sp_streq(cnm, "new")))) return;
+  if (!cnm || !(sp_streq(cnm, sc->name) || (sp_streq(sc->name, "initialize") && sp_streq(cnm, "new")))) return 0;
   int ac = 0; const int *av = call_args(nt, call, &ac);
-  if (pos >= ac) return;
-  for (int k = 0; k <= pos; k++) if (nt_kind(nt, av[k]) == NK_SplatNode) return;
+  if (pos >= ac) return 1;
+  for (int k = 0; k <= pos; k++) if (nt_kind(nt, av[k]) == NK_SplatNode) return 1;
   /* once per opener and depth, marked before the walk: the argument's own reads of the parameter come back here,
      and a shallower visit walks again, as one cut off by the depth cap may have missed its Symbols */
   int seen = -1;
   for (int k = 0; k < s->nodone && seen < 0; k++) if (s->odone[k] == call) seen = k;
   if (seen >= 0) {
-    if (s->odepth[seen] <= depth) return;
+    if (s->odepth[seen] <= depth) return 1;
     s->odepth[seen] = depth;
   }
   else if (s->nodone < PSB_PARAMS) { s->odone[s->nodone] = call; s->odepth[s->nodone++] = depth; }
-  else if (s->obusy == call) return;   /* (past the table: no re-entry while it is walked) */
+  else if (s->obusy == call) return 1;   /* (past the table: no re-entry while it is walked) */
   int busy = s->obusy;
   s->obusy = call;
   psb_collect(c, av[pos], elems, s, depth + 1);
   s->obusy = busy;
+  return 1;
 }
 static void psb_param_args(Compiler *c, int node, const char *vn, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
@@ -50783,7 +50785,10 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     if (s->pv[k].scope == si && s->pv[k].pos == pos && s->pv[k].elems == elems && s->pv[k].guess == guess) seen = k;
   /* Not keyed by the opener: another opener's walk took the parameter, and the loop below lets only the
      opener's own call through, so it is collected here (`up ? r[:upcase] : r[:downcase]`), at no table slot */
-  if (seen >= 0 && s->pv[seen].depth <= depth) { if (guess) psb_opener_arg(c, sc, pos, elems, s, depth); return; }
+  /* (an opener of another name, the method's own dispatcher calling it, `[]` of a def under a condition calling
+     `[]#__cond1`: the walk goes on through the calls of the name, the dispatcher's own call among them, which hands
+     on what its opener passes) */
+  if (seen >= 0 && s->pv[seen].depth <= depth && (!guess || psb_opener_arg(c, sc, pos, elems, s, depth))) return;
   if (seen < 0) {
     if ((guess ? s->nguess : s->npv - s->nguess) == PSB_PARAMS) {
       if (!guess) s->dyn = 1;
