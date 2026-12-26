@@ -29792,16 +29792,20 @@ static int lr_hook_param_defaults(NodeTable *nt, int dn, int clone) {
   return clone;
 }
 
-/* Does the program define a method named `new` anywhere (`def self.new`,
-   `def new` in a `class << self` body)? Such a `new` can return any
-   object, the base too. */
+/* May the program define a method named `new` anywhere: a `def self.new`
+   or `def new`, or a Symbol or String `new` (`alias new make`,
+   `define_singleton_method(:new)`)? Such a `new` can return any object, the
+   base too. */
 static int lr_program_defines_new(const NodeTable *nt) {
   static const NodeTable *memo_nt;
   static int memo_count = -1, memo_ans;
   if (memo_nt == nt && memo_count == nt->count) return memo_ans;
   int ans = 0;
-  for (int i = 0; i < nt->count && !ans; i++)
-    if (nt_kind(nt, i) == NK_DefNode && nt_name_is(nt, i, SYM_NEW)) ans = 1;
+  for (int i = 0; i < nt->count && !ans; i++) {
+    NodeKind k = nt_kind(nt, i);
+    const char *v = k == NK_SymbolNode ? nt_str(nt, i, "value") : k == NK_StringNode ? nt_str(nt, i, "content") : NULL;
+    if ((k == NK_DefNode && nt_name_is(nt, i, SYM_NEW)) || (v && sp_streq(v, "new"))) ans = 1;
+  }
   memo_nt = nt, memo_count = nt->count, memo_ans = ans;
   return ans;
 }
