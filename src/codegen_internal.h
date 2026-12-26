@@ -1029,6 +1029,7 @@ extern CgFaceLive g_face_live;
 int cmethod_takes_self_cls(Compiler *c, const Scope *s);
 int cmethod_needs_specialization(Compiler *c, int mi, int ci, int def_cls, int *has_new);   /* analyze_scope.c */
 int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int sibling_ok);             /* analyze_scope.c */
+int cmethod_copy_for_new_only(Compiler *c, int mi, int ci, int def_cls);                    /* analyze_scope.c */
 /* A copy of an inherited class method folded into the original it was made
    from (cm_fold_plan, codegen.c): the original takes the receiving class and,
    at each call the copy binds to another class method, switches on it. */
