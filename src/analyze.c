@@ -10157,6 +10157,8 @@ static int bam_block_lanes(Compiler *c, const char *sym, int bcall, int call) {
      blockless lane keeps the builtin's Enumerator) */
   enum_send_copy_take(nt, bcall);
   enum_send_copy_take_own(nt, call);
+  /* (each_with_object has no builtin Enumerator of its own: its blockless form is enumerable.rb's too) */
+  if (sp_streq(nt_str(nt, call, "name"), "each_with_object")) enum_send_copy_take(nt, call);
   /* (a wrapper written after the transform lowerings: its block form of
      transform_values! lowers once its receiver is typed,
      desugar_transform_wait) */
@@ -12653,7 +12655,9 @@ static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *w
   int rread = bam_recv_read(nt, p->poly_self);
   int call = nt_new_node(nt, "CallNode");
   int slice_alias = p->nfwd == BAM_VARIADIC && sp_streq(sym, "slice") && !p->poly_self && p->slice_recv;
-  nt_node_set_str(nt, call, "name", slice_alias ? "[]" : sym);
+  /* (an Enumerator's with_object is its each_with_object, which builtins/enumerable.rb serves: bam_block_lanes) */
+  int wo_alias = p->rt == TY_ENUMERATOR && sp_streq(sym, "with_object");
+  nt_node_set_str(nt, call, "name", slice_alias ? "[]" : wo_alias ? "each_with_object" : sym);
   nt_node_set_ref(nt, call, "receiver", rread);
   if (name_is_plain_setter(sym)) nt_set_attr_write(nt, call, 1);
   nt_set_ignore_visibility(nt, call, 1);

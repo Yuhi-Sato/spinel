@@ -42217,6 +42217,8 @@ int desugar_builtins(Compiler *c) {
                       mm_named && k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
       const LowerRow *al = v && builtin_enum_name_index(v) < 0 ? lower_row_named(LR_ENUM_NAME, v) : NULL;
       if (al) v = al->target;   /* `:collect_concat` is flat_map's (enum_send_copy_take) */
+      /* (and `:with_object` an Enumerator's blockless each_with_object, a Method's wrapper's: bam_block_lanes) */
+      else if (v && sp_streq(v, "with_object")) v = "each_with_object";
       if (v && builtin_enum_name_index(v) >= 0 && !anh_has(&spelled, v)) anh_add(&spelled, v);
     }
   if (late)
