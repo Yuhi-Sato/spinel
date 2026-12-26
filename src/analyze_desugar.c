@@ -14581,6 +14581,14 @@ static int engine_any_outside_def(Compiler *c, const ANameIndex *defs, const cha
   return 0;
 }
 
+/* Does an autoload whose path names no file register the name nm? defined? of it answers "constant" once
+   registered (guard_autoload_load_errors) */
+static int engine_autoload_no_file(const NodeTable *nt, const char *nm) {
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld)
+    if (nt_int(nt, ld, "autoload", 0) && is_load_how_missing(nt_str(nt, ld, "how")) && nt_str(nt, ld, "au_name") &&
+        sp_streq(nt_str(nt, ld, "au_name"), nm)) return 1;
+  return 0;
+}
 static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
   NodeTable *nt = (NodeTable *)c->nt;
   const char *x = NULL;
@@ -14743,7 +14751,8 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
   if (nt_kind(nt, e) == NK_DefinedNode) {
     int val = nt_ref(nt, e, "value");
     const char *leaf = nt_kind(nt, val) == NK_ConstantPathNode ? nt_str(nt, val, "name") : NULL;
-    if (leaf && engine_leaf_unwritten(nt, leaf, ix) && engine_root_plain(nt, x, ix)) return 1;
+    if (leaf && engine_leaf_unwritten(nt, leaf, ix) && engine_root_plain(nt, x, ix))
+      return engine_autoload_no_file(nt, leaf) ? -1 : 1;
   }
   for (int i = ani_first(&ix->written, x); i < ix->written.n && sp_streq(ix->written.e[i].name, x); i++) {
     int id = ix->written.e[i].v;
@@ -14751,7 +14760,7 @@ static int engine_absent(Compiler *c, int e, int in, EngineAbsIx *ix) {
     if (wn && sp_streq(wn, x) && !engine_inside(nt, in, id, 0) &&
         !(top && engine_writer_qualified(nt, id, ix)) && !engine_exclusive_arms(nt, in, id)) return -1;
   }
-  return 1;
+  return engine_autoload_no_file(nt, x) ? -1 : 1;
 }
 
 static int engine_absent_fold(Compiler *c, int e, int in, EngineAbsIx *ix) {
@@ -53463,6 +53472,7 @@ typedef struct {
   const char **consts; int nconsts;
   int const_missing;
   unsigned char *file; int nfile;   /* per file: 0 not followed, 1 being followed, 2 runs nothing, 3 runs code */
+  const char **autos; int nautos;   /* the names of the autoloads whose load may raise a LoadError */
 } LerrCx;
 static int lerr_str_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static int lerr_has(const char *const *v, int n, const char *x) {
@@ -53581,6 +53591,7 @@ static int lerr_runs_code(LerrCx *cx, int id) {
       break;
     case NK_ConstantReadNode: case NK_ConstantPathNode: {
       const char *cn = nt_str(nt, id, "name");
+      if (cn && lerr_has(cx->autos, cx->nautos, cn)) return 1;   /* (an autoload's, whose file may raise one) */
       if (cx->const_missing && (!cn || (!lerr_has(cx->consts, cx->nconsts, cn) && !is_builtin_class_name(cn) &&
                                         !is_builtin_module_name(cn))))
         return 1;
@@ -53691,6 +53702,10 @@ int desugar_dead_load_error_rescue(Compiler *c) {
       if (wn && sp_streq(wn, "LoadError")) shadowed = 1;
     }
   }
+  int acap = 0;
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld)
+    if (prog_autoload_may_raise_load_error(c, ld)) lerr_push(&cx.autos, &cx.nautos, &acap, nt_str(nt, ld, "au_name"));
+  if (cx.nautos) qsort(cx.autos, (size_t)cx.nautos, sizeof *cx.autos, lerr_str_cmp);
   if (hook_named) cx.nh = -1;
   if (cx.nnames) qsort(cx.names, (size_t)cx.nnames, sizeof *cx.names, lerr_str_cmp);
   if (cx.nconsts) qsort(cx.consts, (size_t)cx.nconsts, sizeof *cx.consts, lerr_str_cmp);
@@ -53712,7 +53727,7 @@ int desugar_dead_load_error_rescue(Compiler *c) {
       changed = 1;
     }
   }
-  free(cx.hooks); free(cx.names); free(cx.consts); free(cx.file);
+  free(cx.hooks); free(cx.names); free(cx.consts); free(cx.autos); free(cx.file);
   return changed;
 }
 

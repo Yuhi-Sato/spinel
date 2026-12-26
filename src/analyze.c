@@ -3782,6 +3782,273 @@ static int dyn_value_const(Compiler *c, int par) {
   }
   return found;
 }
+/* An autoload's load stands where the program may reach the constant first (sp_au_place_sites), which may be
+   before a use the program never makes. A LoadError its file raises there (a Gem::MissingSpecError included) does
+   not stop the program: the load keeps it, `begin; require ...; rescue LoadError => $__spinel_au_err_N; end`, and
+   each use of the constant raises it, as CRuby raises one each time it tries the file. A class's reads raise it
+   with the test of its presence flag (ClassInfo.au_err, emit_const_read_open), so a call's receiver stays the
+   class written; a statement that opens the class again, or names it as a superclass or a mixin, has `raise $g if
+   $g` ahead of it; a constant that is no class, or that the program defines nowhere, is read as `$g ? raise($g) :
+   X`. defined?(X) is no use. A load whose files cannot raise one (prog_files_may_raise_load_error) is left as it
+   was. */
+static void gale_pos(NodeTable *nt, int to, int from) {
+  static const char *const keys[] = { "node_line", "node_file", "node_src_file", "node_col", "node_bi" };
+  for (size_t k = 0; k < sizeof keys / sizeof *keys; k++) {
+    long long v = nt_int(nt, from, keys[k], -1);
+    if (v >= 0) nt_node_set_int(nt, to, keys[k], v);
+  }
+}
+/* `raise $g`, placed at `at` */
+static int gale_raise(NodeTable *nt, const char *gv, int at) {
+  int rd = nt_new_node(nt, "GlobalVariableReadNode");
+  nt_node_set_str(nt, rd, "name", gv);
+  int args = te_args1(nt, rd), rz = te_call(nt, -1, "raise", args, -1);
+  gale_pos(nt, rd, at); gale_pos(nt, args, at); gale_pos(nt, rz, at);
+  return rz;
+}
+/* `$g ? raise($g) : X`'s IfNode, its else arm to be given X */
+static int gale_if(NodeTable *nt, const char *gv, int at, int *els_out) {
+  int pr = nt_new_node(nt, "GlobalVariableReadNode");
+  nt_node_set_str(nt, pr, "name", gv);
+  int th = te_stmts1(nt, gale_raise(nt, gv, at));
+  int ifn = nt_new_node(nt, "IfNode");
+  nt_node_set_ref(nt, ifn, "predicate", pr);
+  nt_node_set_ref(nt, ifn, "statements", th);
+  gale_pos(nt, pr, at); gale_pos(nt, th, at); gale_pos(nt, ifn, at);
+  if (els_out) {
+    int els = nt_new_node(nt, "ElseNode");
+    gale_pos(nt, els, at);
+    nt_node_set_ref(nt, ifn, "subsequent", els);
+    *els_out = els;
+  }
+  return ifn;
+}
+/* `raise $g if $g` ahead of the statement holding `id` */
+static void gale_guard_stmt(NodeTable *nt, const char *gv, int id) {
+  const int *par = nt_parents(nt);
+  int cur = id;
+  while (par[cur] >= 0 && nt_kind(nt, par[cur]) != NK_StatementsNode) cur = par[cur];
+  int sl = par[cur];
+  if (sl < 0) return;
+  int bn = 0;
+  const int *bv = nt_arr(nt, sl, "body", &bn);
+  int *nb = sp_xmalloc(sizeof(int) * ((size_t)bn + 1)), k = 0;
+  int g = gale_if(nt, gv, cur, NULL);
+  for (int i = 0; i < bn; i++) {
+    if (bv[i] == cur) nb[k++] = g;
+    nb[k++] = bv[i];
+  }
+  nt_node_set_arr(nt, sl, "body", nb, k);
+  free(nb);
+}
+/* Is class k the one an autoload of `an` on module `ow` (its last name; "Object" on main, NULL not known) defines?
+   Of two that end alike, the one a file of the load (mark) opens. */
+static int gale_class_is(Compiler *c, int k, const char *ow, const char *an, const unsigned char *mark, int nf) {
+  const ClassInfo *ci = &c->classes[k];
+  const char *rn = ci->def_node >= 0 && !ci->is_singleton_of ? class_ruby_name(c, k) : NULL;
+  if (!rn) return 0;
+  if (ow && sp_streq(ow, "Object")) return sp_streq(rn, an);
+  size_t rl = strlen(rn), al = strlen(an);
+  if (rl < al || strcmp(rn + rl - al, an) != 0 || (rl > al && rn[rl - al - 1] != ':')) return 0;
+  if (ow) {
+    size_t ol = strlen(ow);
+    if (rl < al + 2 + ol || strncmp(rn + rl - al - 2 - ol, ow, ol) != 0) return 0;
+    if (rl == al + 2 + ol) return 1;
+    if (rn[rl - al - 3 - ol] != ':') return 0;
+  }
+  int f = prog_file_of_node(c->nt, ci->def_node);
+  return f >= 0 && f < nf && mark[f];
+}
+/* the last name of a path as Ruby writes it */
+static const char *gale_last(const char *path) {
+  const char *l = strrchr(path, ':');
+  return l ? l + 1 : path;
+}
+/* Does constant node id, which names no class, name the constant `an` of module `ow`? */
+static int gale_const_is(Compiler *c, int id, const char *ow, const char *an) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "qc_orig_name");
+  if (!nm) nm = nt_str(nt, id, "name");
+  if (!nm || !ow || !sp_streq(const_key_leaf(nm), an)) return 0;
+  int main_own = sp_streq(ow, "Object"), k;
+  if (nt_kind(nt, id) == NK_ConstantPathNode) {
+    int par = nt_ref(nt, id, "parent");
+    if (par < 0) return main_own;
+    k = const_node_class_index(c, par);
+    const char *pn = k >= 0 ? class_ruby_name(c, k) : nt_str(nt, par, "name");
+    return pn && sp_streq(gale_last(pn), ow);
+  }
+  if (main_own) return 1;
+  const Scope *s = comp_scope_of(c, id);
+  k = s && s->class_id >= 0 ? s->class_id : id < c->node_cap ? c->node_cbody[id] : -1;
+  for (; k >= 0; k = c->classes[k].enclosing_class) {
+    const char *kn = class_ruby_name(c, k);
+    if (kn && sp_streq(gale_last(kn), ow)) return 1;
+  }
+  return 0;
+}
+/* `x` -> `$g ? raise($g) : x`, or, for a defined? x, `$g ? "constant" : x` (defd 1: it asks of the constant itself)
+   or `$g ? nil : x` (defd 2: of something reached through it, which raises); for M.const_defined?(:X), `$g ? true :
+   x` (defd 3) */
+static void gale_wrap(Compiler *c, const char *gv, int x, int defd) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count, pp = nt_parents(nt)[x], els = -1;
+  if (pp < 0) return;
+  int ifn = gale_if(nt, gv, x, &els);
+  if (defd) {
+    int s = defd == 1 ? ast_str(nt, "constant") : nt_new_node(nt, defd == 3 ? "TrueNode" : "NilNode");
+    gale_pos(nt, s, x);
+    nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, s));
+  }
+  nt_replace_child(nt, pp, x, ifn);
+  nt_node_set_ref(nt, els, "statements", te_stmts1(nt, x));
+  if (nt_is_const_ref_kind(nt_kind(nt, x))) nt_node_set_int(nt, x, "au_guarded", 1);   /* (no warning of a name defined nowhere) */
+  comp_stamp_scope_from(c, base, x);
+}
+/* Does call `id`, `M.const_get(:X)` or `M.const_defined?(:X)` of a literal name, name the constant `an` of module `ow`? */
+static int gale_const_get_is(Compiler *c, int id, const char *ow, const char *an) {
+  const NodeTable *nt = c->nt;
+  int ac = 0;
+  const int *av = nt_call_args(nt, id, &ac);
+  const char *w = ac >= 1 && ow ? an_literal_name(nt, av[0]) : NULL;
+  if (!w || !sp_streq(w, an)) return 0;
+  int r = nt_ref(nt, id, "receiver"), k = -1;
+  if (r >= 0 && nt_is_const_ref_kind(nt_kind(nt, r))) k = const_node_class_index(c, r);
+  else if (r < 0 || nt_kind(nt, r) == NK_SelfNode) {
+    const Scope *s = comp_scope_of(c, id);
+    k = s && s->class_id >= 0 ? s->class_id : id < c->node_cap ? c->node_cbody[id] : -1;
+  }
+  else return 0;
+  const char *kn = k >= 0 ? class_ruby_name(c, k) : r >= 0 ? nt_str(nt, r, "name") : "Object";
+  return kn && sp_streq(gale_last(kn), ow);
+}
+static void guard_autoload_load_errors(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int nf = nt_nroots(nt), n0 = nt->count;
+  int *lds = NULL, nld = 0, cap = 0;
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    if (!nt_int(nt, ld, "autoload", 0) || !nt_str(nt, ld, "au_name")) continue;
+    SP_VEC_ENSURE(lds, cap, nld + 1, 8);
+    lds[nld++] = ld;
+  }
+  if (!nld) return;
+  unsigned char *mark = sp_xcalloc((size_t)nf + 1, 1), *done = sp_xcalloc((size_t)n0 + 1, 1);
+  int *kls = sp_xmalloc(sizeof(int) * (size_t)(c->nclasses + 1));
+  for (int q = 0; q < nld; q++) {
+    int ld = lds[q], nk = 0, err = ld;
+    int missing = is_load_how_missing(nt_str(nt, ld, "how"));
+    memset(mark, 0, (size_t)nf + 1);
+    if (!missing) {
+      prog_load_closure(c, (int)nt_int(nt, ld, "target_file", -1), mark);
+      if (!prog_files_may_raise_load_error(c, mark)) continue;
+    }
+    const char *an = nt_str(nt, ld, "au_name"), *ow = nt_str(nt, ld, "au_owner");
+    for (int k = 0; k < c->nclasses; k++)
+      if (gale_class_is(c, k, ow, an, mark, nf)) {
+        kls[nk++] = k;
+        if (c->classes[k].au_err) err = c->classes[k].au_err;   /* (a name two autoloads register) */
+      }
+    if (!nk && !ow) continue;   /* (whose constant it is is not known: raised where it loads) */
+    char gv[64];
+    snprintf(gv, sizeof gv, "$__spinel_au_err_%d", err);
+    /* the load keeps the LoadError */
+    int lp = nt_parents(nt)[ld];
+    if (lp < 0) continue;
+    int base = nt->count, beg = nt_new_node(nt, "BeginNode");
+    nt_replace_child(nt, lp, ld, beg);
+    int body = te_stmts1(nt, ld);
+    int exc = nt_new_node(nt, "ConstantPathNode");   /* (::LoadError, whatever the registering module holds) */
+    nt_node_set_str(nt, exc, "name", "LoadError");
+    /* (through a local, as LW_RESCUE_NONLOCAL_REF binds it) */
+    int tgt = nt_new_node(nt, "LocalVariableTargetNode");
+    nt_node_set_str(nt, tgt, "name", gv + 1);
+    int gw = nt_new_node(nt, "GlobalVariableWriteNode");
+    nt_node_set_str(nt, gw, "name", gv);
+    nt_node_set_ref(nt, gw, "value", ast_lvar_read(nt, gv + 1));
+    int keep[2] = { gw, nt_new_node(nt, "NilNode") }, kb = ast_stmts(nt, keep, 2);
+    int rc = nt_new_node(nt, "RescueNode");
+    nt_node_set_arr(nt, rc, "exceptions", &exc, 1);
+    nt_node_set_ref(nt, rc, "reference", tgt);
+    nt_node_set_ref(nt, rc, "statements", kb);
+    nt_node_set_ref(nt, beg, "statements", body);
+    nt_node_set_ref(nt, beg, "rescue_clause", rc);
+    gale_pos(nt, beg, ld); gale_pos(nt, body, ld); gale_pos(nt, exc, ld); gale_pos(nt, tgt, ld); gale_pos(nt, rc, ld);
+    gale_pos(nt, gw, ld); gale_pos(nt, nt_ref(nt, gw, "value"), ld); gale_pos(nt, keep[1], ld); gale_pos(nt, kb, ld);
+    comp_stamp_scope_from(c, base, ld);
+    scope_local_intern(comp_scope_of(c, ld), gv + 1);
+    comp_gvar_intern(c, gv + 1);
+    if (missing && !nk) nt_node_set_int(nt, ld, "au_listed", err);
+    for (int i = 0; i < nk; i++) c->classes[kls[i]].au_err = err;
+    /* the uses */
+    const NodeKind ck[2] = { NK_ConstantReadNode, NK_ConstantPathNode };
+    for (int k = 0; k < 2; k++)
+      NT_FOREACH_KIND(nt, ck[k], id) {
+        if (id >= n0 || done[id]) continue;
+        int f = prog_file_of_node(nt, id);
+        if (f >= 0 && f < nf && mark[f]) continue;   /* (the files the load runs: they run in it) */
+        int ci = const_node_class_index(c, id), hit = 0;
+        for (int i = 0; ci >= 0 && i < nk && !hit; i++) hit = kls[i] == ci;
+        if (!hit && (ci >= 0 || !gale_const_is(c, id, ow, an))) continue;
+        done[id] = 1;
+        base = nt->count;
+        const int *par = nt_parents(nt);
+        int top = id;
+        while (par[top] >= 0 && nt_kind(nt, par[top]) == NK_ConstantPathNode && nt_ref(nt, par[top], "parent") == top) top = par[top];
+        int pp = par[top];
+        if (pp < 0) continue;
+        NodeKind pk = nt_kind(nt, pp);
+        int dq = pp;
+        while (dq >= 0 && nt_kind(nt, dq) != NK_DefinedNode && nt_kind(nt, dq) != NK_StatementsNode) dq = par[dq];
+        if (dq >= 0 && nt_kind(nt, dq) == NK_DefinedNode) {
+          int self = dq == pp && top == id;
+          if (!self || !hit) gale_wrap(c, gv, dq, self ? 1 : 2);   /* (a class's own flag answers for it) */
+          continue;
+        }
+        /* (Class.new(X) in a method or a block, whose class stands ahead of the statement: X is used where the call
+           runs) */
+        if (pk == NK_ClassNode && nt_ref(nt, pp, "superclass") == top) {
+          int made = 0;
+          NT_FOREACH_KIND(nt, NK_CallNode, cl) {
+            if (cl >= n0) break;
+            int bk = elab_builder_kind(c, cl);
+            if ((bk != EB_RT_SITE && bk != EB_RT_BARE) || elab_builder_site(c, cl) != pp) continue;
+            gale_wrap(c, gv, cl, 0);
+            made = 1;
+            break;
+          }
+          if (made) {
+            for (int x = top; x >= 0; x = nt_kind(nt, x) == NK_ConstantPathNode ? nt_ref(nt, x, "parent") : -1)
+              nt_node_set_int(nt, x, "class_test", 1);
+            continue;
+          }
+        }
+        int gp = pk == NK_ArgumentsNode ? par[pp] : -1;
+        const char *gn = gp >= 0 && nt_kind(nt, gp) == NK_CallNode ? nt_str(nt, gp, "name") : NULL;
+        if (((pk == NK_ClassNode || pk == NK_ModuleNode) && (nt_ref(nt, pp, "superclass") == top || nt_ref(nt, pp, "constant_path") == top)) ||
+            (gn && (sp_streq(gn, "include") || sp_streq(gn, "extend") || sp_streq(gn, "prepend")))) {
+          gale_guard_stmt(nt, gv, top);
+          comp_stamp_scope_from(c, base, id);
+          continue;
+        }
+        if (hit || pk == NK_ConstantPathWriteNode || pk == NK_ConstantPathOperatorWriteNode ||
+            pk == NK_ConstantPathOrWriteNode || pk == NK_ConstantPathAndWriteNode || pk == NK_ConstantPathTargetNode ||
+            pk == NK_RescueNode)
+          continue;
+        gale_wrap(c, gv, top, 0);
+      }
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      if (id >= n0) break;
+      const char *cn = nt_str(nt, id, "name");
+      int get = cn && sp_streq(cn, "const_get");
+      if (done[id] || !cn || !(get || (!nk && is_const_defined_name(cn))) || !gale_const_get_is(c, id, ow, an)) continue;
+      int f = prog_file_of_node(nt, id);
+      if (f >= 0 && f < nf && mark[f]) continue;
+      done[id] = 1;
+      gale_wrap(c, gv, id, get ? 0 : 3);
+    }
+  }
+  free(kls); free(mark); free(done); free(lds);
+}
 static void desugar_dyn_parent_class_leaf(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -58937,6 +59204,7 @@ static void an_phase_desugar_register(Compiler *c) {
   if (elab_check_on(c)) elab_check_surface(c);
   register_globals_consts(c);
   AN_STEP_V("desugar_dyn_parent_class_leaf", desugar_dyn_parent_class_leaf(c));
+  AN_STEP_V("guard_autoload_load_errors", guard_autoload_load_errors(c));   /* a LoadError an autoload's load raises, at the constant's uses */
   AN_STEP_V("rewrite_builtin_cm_alias_calls", rewrite_builtin_cm_alias_calls(c));   /* Time.stamp -> Time.now, the builtin's */
   AN_STEP_V("route_self_builtin_calls", route_self_builtin_calls(c));   /* U.rand(2) before U's def self.rand -> rand(2), Kernel's */
   AN_STEP_V("register_ffi_decls", register_ffi_decls(c));

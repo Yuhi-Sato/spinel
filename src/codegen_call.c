@@ -6459,14 +6459,16 @@ static int emit_dynamic_const_get(Compiler *c, int id, Buf *b) {
       buf_printf(b, "if (strcmp(_t%d, \"", t); emit_c_escaped(b, nm); buf_puts(b, "\") == 0");
       /* (a class of the program's the call may meet before its header has run: present only after, else the miss,
          as CRuby's NameError; analyze_const marks the flag read) */
-      int kc = -1;
+      int kc = -1, au = 0;   /* (au: the LoadError its autoload kept is raised) */
       if (!def && nt_kind(nt, arm) != NK_ConstantReadNode && at == TY_CLASS && (rk >= 0 || rk == CG_OBJECT) &&
           !const_get_resolve(c, rk, nm, &kc) && kc >= 0 && an_class_presence_is_read(c, kc))
-        buf_printf(b, " && sp_class_present_%d", kc);
+        { buf_puts(b, " && "); emit_class_present(c, kc, b); }
+      if (kc >= 0 && c->classes[kc].au_err) au = c->classes[kc].au_err;
       /* an arm on a class below self's answers when self is it or below it */
       const char *bl = ts >= 0 ? nt_str(nt, arm, "dyn_arm_below") : NULL;
       if (bl) buf_printf(b, " && sp_class_le(_t%d, (sp_Class){%d})", ts, atoi(bl));
       buf_puts(b, ") { ");
+      if (au) buf_printf(b, "if (gv___spinel_au_err_%d) sp_raise_exc((sp_Exception *)gv___spinel_au_err_%d); ", au, au);
       if (pre.p && pre.len) buf_puts(b, pre.p);
       buf_printf(b, "_t%d = ", tr);
       if (def && at == TY_BOOL) buf_printf(b, "(%s)", body.p ? body.p : "0");

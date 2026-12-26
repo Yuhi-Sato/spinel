@@ -1152,7 +1152,7 @@ static int cdp_equal(const ConstDefinedPresence *a, const ConstDefinedPresence *
   for (int i = 0; i < a->ncls; i++) if (a->cls[i] != b->cls[i]) return 0;
   return 1;
 }
-static void emit_cdp_test(const ConstDefinedPresence *p, Buf *b) {
+static void emit_cdp_test(Compiler *c, const ConstDefinedPresence *p, Buf *b) {
   int total = p->nlvs + p->ncls;
   if (total > 1) buf_puts(b, "(");
   int first = 1;
@@ -1163,7 +1163,7 @@ static void emit_cdp_test(const ConstDefinedPresence *p, Buf *b) {
   }
   for (int i = 0; i < p->ncls; i++) {
     if (!first) buf_puts(b, " || ");
-    buf_printf(b, "sp_class_present_%d", p->cls[i]);
+    emit_class_present(c, p->cls[i], b);
     first = 0;
   }
   if (total > 1) buf_puts(b, ")");
@@ -1176,14 +1176,14 @@ static void emit_const_defined_qual_leaf(Compiler *c, int cur, const char *leaf,
     int ok = own ? const_defined_own(c, cur, leaf) : const_defined_from(c, cur, leaf);
     if (!ok) { buf_puts(b, "0"); return; }
     ConstDefinedPresence cdp = const_defined_presence(c, cur, leaf, own);
-    if (cdp_has_check(&cdp)) emit_cdp_test(&cdp, b);
+    if (cdp_has_check(&cdp)) emit_cdp_test(c, &cdp, b);
     else buf_puts(b, "1");
     const_defined_presence_free(&cdp);
     return;
   }
   if (!const_defined_in_chain(c, cur, leaf, own)) { buf_puts(b, "0"); return; }
   ConstDefinedPresence cdp = const_defined_presence_chain(c, cur, leaf, own);
-  if (cdp_has_check(&cdp)) emit_cdp_test(&cdp, b);
+  if (cdp_has_check(&cdp)) emit_cdp_test(c, &cdp, b);
   else buf_puts(b, "1");
   const_defined_presence_free(&cdp);
 }
@@ -1230,7 +1230,8 @@ static int emit_const_defined_qual_path(Compiler *c, int cur, const char *path, 
     if (!emit_const_defined_qual_path(c, cands[i], rest, own, 0, depth + 1, &br)) { free(br.p); free(expr.p); return 0; }
     if (br.p && expr.p && sp_streq(br.p, expr.p)) { free(br.p); continue; }
     Buf next = {0};
-    buf_printf(&next, "(sp_class_present_%d ? %s : %s)", cands[i], br.p ? br.p : "0", expr.p ? expr.p : "0");
+    buf_puts(&next, "("); emit_class_present(c, cands[i], &next);
+    buf_printf(&next, " ? %s : %s)", br.p ? br.p : "0", expr.p ? expr.p : "0");
     free(br.p);
     free(expr.p);
     expr = next;
@@ -1253,7 +1254,7 @@ static void emit_const_defined_answer(Compiler *c, int recv, int cls, const char
     /* a constant or class not defined yet is not defined: asked at run time */
     ConstDefinedPresence cdp = const_defined_presence(c, cls, qm, own);
     if (cdp_has_check(&cdp)) {
-      emit_cdp_test(&cdp, b);
+      emit_cdp_test(c, &cdp, b);
       const_defined_presence_free(&cdp);
       return;
     }
@@ -1331,13 +1332,13 @@ static int emit_class_value_const_defined_top(Compiler *c, int recv, const char 
       buf_printf(b, " || %s == %d", key, k);
   buf_puts(b, ")");
   /* top-level presence applies only to receivers resolving through Object */
-  if (top_chk) { buf_puts(b, " && "); emit_cdp_test(&top_cdp, b); }
+  if (top_chk) { buf_puts(b, " && "); emit_cdp_test(c, &top_cdp, b); }
   if (nspec > 0) {
     buf_puts(b, ")");
     for (int k = 0; k < c->nclasses; k++) {
       if (!spec[k]) continue;
       ConstDefinedPresence k_cdp = const_defined_presence(c, k, cn0, 0);
-      if (cdp_has_check(&k_cdp)) { buf_printf(b, " || (%s == %d && ", key, k); emit_cdp_test(&k_cdp, b); buf_puts(b, ")"); }
+      if (cdp_has_check(&k_cdp)) { buf_printf(b, " || (%s == %d && ", key, k); emit_cdp_test(c, &k_cdp, b); buf_puts(b, ")"); }
       else buf_printf(b, " || %s == %d", key, k);
       const_defined_presence_free(&k_cdp);
     }
@@ -5423,10 +5424,19 @@ static void emit_class_constants_push_from(Compiler *c, int ci, int inherit, int
     /* (a class or module: once its header or the write that makes it has run) */
     else {
       int kc = listed_const_class(c, ci, shown[k]);
-      if (kc >= 0) buf_printf(b, " if (sp_class_present_%d)", kc);
+      if (kc >= 0) { buf_puts(b, " if ("); emit_class_present(c, kc, b); buf_puts(b, ")"); }
     }
     buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", ta);
     emit_str_literal(b, shown[k]);
+    buf_puts(b, ")));");
+  }
+  /* (a name an autoload whose path names no file registers: guard_autoload_load_errors) */
+  NT_FOREACH_KIND(c->nt, NK_LoadNode, ld) {
+    int e = (int)nt_int(c->nt, ld, "au_listed", 0);
+    const char *kn = e ? class_ruby_name(c, ci) : NULL, *kl = kn ? strrchr(kn, ':') : NULL;
+    if (!kn || !sp_streq(kl ? kl + 1 : kn, nt_str(c->nt, ld, "au_owner"))) continue;
+    buf_printf(b, " if (gv___spinel_au_err_%d) sp_PolyArray_push(_t%d, sp_box_sym(sp_sym_intern(", e, ta);
+    emit_str_literal(b, nt_str(c->nt, ld, "au_name"));
     buf_puts(b, ")));");
   }
   if (class_is_exc_reopen(c, ci) && !strncmp(c->classes[ci].name, "Errno::", 7))   /* (its number, no write of the program's) */
@@ -7069,7 +7079,7 @@ static int emit_cls_value_const_defined(Compiler *c, int id, const NodeTable *nt
     for (int k = 0; k < c->nclasses; k++) {
       if (k == obj || !const_defined_own(c, k, own0)) continue;
       ConstDefinedPresence cdp = const_defined_presence(c, k, own0, 1);
-      if (cdp_has_check(&cdp)) { buf_printf(b, " || (%s == %d && ", key, k); emit_cdp_test(&cdp, b); buf_puts(b, ")"); }
+      if (cdp_has_check(&cdp)) { buf_printf(b, " || (%s == %d && ", key, k); emit_cdp_test(c, &cdp, b); buf_puts(b, ")"); }
       else buf_printf(b, " || %s == %d", key, k);
       const_defined_presence_free(&cdp);
     }
@@ -7124,7 +7134,7 @@ static int emit_cls_value_const_defined(Compiler *c, int id, const NodeTable *nt
       ConstDefinedPresence cdp = const_defined_presence(c, k, cn0, 0);
       char tcn[24], key[64]; snprintf(tcn, sizeof tcn, "_t%d", tc);
       class_value_key(c, -1, tcn, key, sizeof key);
-      if (cdp_has_check(&cdp)) { buf_printf(b, " || (%s == %d && ", key, k); emit_cdp_test(&cdp, b); buf_puts(b, ")"); }
+      if (cdp_has_check(&cdp)) { buf_printf(b, " || (%s == %d && ", key, k); emit_cdp_test(c, &cdp, b); buf_puts(b, ")"); }
       else buf_printf(b, " || %s == %d", key, k);
       const_defined_presence_free(&cdp);
     }
@@ -7152,7 +7162,7 @@ static int emit_cls_value_const_defined(Compiler *c, int id, const NodeTable *nt
   }
   free(qb.p);
   ConstDefinedPresence cdp = yes ? const_defined_presence(c, rk0c, cn0, 0) : (ConstDefinedPresence){0};
-  if (yes && cdp_has_check(&cdp)) { buf_puts(b, "), "); emit_cdp_test(&cdp, b); buf_puts(b, ")"); }
+  if (yes && cdp_has_check(&cdp)) { buf_puts(b, "), "); emit_cdp_test(c, &cdp, b); buf_puts(b, ")"); }
   else if (bcd) buf_printf(b, "), %s)", bcd);
   else buf_printf(b, "), %d)", yes);
   const_defined_presence_free(&cdp);

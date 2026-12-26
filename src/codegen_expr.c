@@ -1479,7 +1479,7 @@ static void warn_undefined_constant(Compiler *c, int id, const char *nm) {
 static void warn_undefined_constant_why(Compiler *c, int id, const char *nm, const char *why) {
   static char seen[64][128];
   static int nseen = 0;
-  if (!nm || !*nm) return;
+  if (!nm || !*nm || nt_int(c->nt, id, "au_guarded", 0)) return;
   for (int i = 0; i < nseen; i++) if (sp_streq(seen[i], nm)) return;
   if (nseen < 64) { snprintf(seen[nseen], sizeof seen[0], "%s", nm); nseen++; }
   int ln = (int)nt_int(c->nt, id, "node_line", 0);
@@ -4665,7 +4665,7 @@ static void emit_defined_seg_test(Compiler *c, int seg, Buf *b) {
   ConstReadEffect ce = an_const_read_effect(c, seg);
   buf_puts(b, "(");
   if (ce.presence) buf_printf(b, "cst_%s__set", ce.presence->name);
-  else if (ce.class_presence) buf_printf(b, "sp_class_present_%d", ce.class_presence - 1);
+  else if (ce.class_presence) emit_class_present(c, ce.class_presence - 1, b);
   else buf_puts(b, "0");
   buf_puts(b, ")");
 }
@@ -4783,7 +4783,7 @@ static int defined_value_path(Compiler *c, int v, Buf *b) {
     }
     else if (ci2 < 0 && (vc = const_path_value_class(c, k, nm)) >= 0 && an_class_presence_is_read(c, vc)) {
       /* (a class opened where the run decides: its presence flag) */
-      buf_printf(b, " case %d: if (sp_class_present_%d) _t%d_r = ", k, vc, tk);
+      buf_printf(b, " case %d: if (", k); emit_class_present(c, vc, b); buf_printf(b, ") _t%d_r = ", tk);
       emit_defined_label(b, "constant"); buf_puts(b, "; break;");
     }
     else if (ci2 >= 0 || vc >= 0) {
@@ -5087,7 +5087,7 @@ static int emit_defined_value_core(Compiler *c, int id, Buf *b, const NodeTable 
       if (ci2 >= 0 && const_has_flag(&c->consts[ci2])) buf_printf(b, " && cst_%s__set", c->consts[ci2].name);
       else if (ci2 >= 0 && ty_is_builtin_ptr(c->consts[ci2].type) && !an_const_read_finds(c, v, c->consts[ci2].name))
         buf_printf(b, " && cst_%s", c->consts[ci2].name);
-      else if (ci2 < 0 && vc >= 0 && an_class_presence_is_read(c, vc)) buf_printf(b, " && sp_class_present_%d", vc);
+      else if (ci2 < 0 && vc >= 0 && an_class_presence_is_read(c, vc)) { buf_puts(b, " && "); emit_class_present(c, vc, b); }
       buf_printf(b, ") _dv%d = ", t);
       if (found) emit_defined_label(b, "constant"); else buf_puts(b, "NULL");
       buf_printf(b, "; _dv%d; })", t);

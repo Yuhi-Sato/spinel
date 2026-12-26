@@ -4392,6 +4392,12 @@ static void emit_const_recv_class(Compiler *c, int par, Buf *b) {
   if (repr_of(c, par).kind == RK_BOXED) { buf_puts(b, "sp_unbox_class("); emit_boxed(c, par, b); buf_puts(b, ")"); }
   else emit_expr(c, par, b);
 }
+/* The presence test of class ci: its flag, or, for one whose autoload kept a LoadError, that too: the name stays
+   registered, so defined? and const_defined? find it */
+void emit_class_present(Compiler *c, int ci, Buf *b) {
+  if (c->classes[ci].au_err) buf_printf(b, "(sp_class_present_%d || gv___spinel_au_err_%d)", ci, c->classes[ci].au_err);
+  else buf_printf(b, "sp_class_present_%d", ci);
+}
 static void emit_const_read_open_checked(Compiler *c, int id, ConstReadEffect ce, Buf *b) {
   const LocalVar *lv = ce.presence;
   if (ce.mixin_guard) {
@@ -4401,6 +4407,9 @@ static void emit_const_read_open_checked(Compiler *c, int id, ConstReadEffect ce
   }
   if (ce.class_presence) {
     SP_NAME(nmn); const char *nm = const_read_name(c, id, &nmn);
+    int ae = c->classes[ce.class_presence - 1].au_err;
+    /* (the LoadError its autoload's load raised, each time the constant is used) */
+    if (ae) buf_printf(b, "((gv___spinel_au_err_%d ? sp_raise_exc((sp_Exception *)gv___spinel_au_err_%d) : (void)0), ", ae, ae);
     buf_printf(b, "((sp_class_present_%d ? (void)0 : sp_raise_cls(\"NameError\", \"uninitialized constant %s\")), ", ce.class_presence - 1, nm);
   }
   if (!lv) return;
@@ -4431,7 +4440,7 @@ void emit_const_read_open(Compiler *c, int id, const LocalVar *lv, Buf *b) {
 }
 static void emit_const_read_close_checked(Compiler *c, int id, ConstReadEffect ce, Buf *b) {
   if (ce.presence) buf_puts(b, const_recv_held(c, id) >= 0 ? "; })" : ")");
-  if (ce.class_presence) buf_puts(b, ")");
+  if (ce.class_presence) buf_puts(b, c->classes[ce.class_presence - 1].au_err ? "))" : ")");
   if (ce.mixin_guard) buf_puts(b, ")");
 }
 void emit_const_read_close(Compiler *c, int id, const LocalVar *lv, Buf *b) {
