@@ -2492,9 +2492,19 @@ static void cr_mark_name(CrReachCtx *R, const char *nm) {
 }
 
 static void cr_drain_bfs(CrReachCtx *R) {
+  const Compiler *c = R->c;
   while (R->qhead < R->qtail) {
     int s = R->queue[R->qhead++];
     for (int ni = 0; ni < R->sc_n[s]; ni++) cr_mark_name(R, R->scope_calls[s][ni]);
+    /* (its proc-form clone, which may run in its place, calls what it calls, but a super the method splices the clone
+       passes its block on: to the clone of a version entry, which nothing else may reach) */
+    int pf = c->scopes[s].pf_clone - 1;
+    for (int ni = 0; pf >= 0 && ni < R->sc_n[pf]; ni++) {
+      const char *mn = R->scope_calls[pf][ni];
+      int t = mn[0] == '\x01' ? atoi(mn + 1) : -1;
+      if (t >= 0 && t < c->nscopes && c->scopes[t].is_proc_form && c->scopes[t].pf_source > 0 &&
+          c->scopes[c->scopes[t].pf_source - 1].entry == ENTRY_DISPATCH) cr_mark_name(R, mn);
+    }
     cr_live_scope(&R->lv, s, R->scope_calls[s], R->sc_n[s]);
   }
 }
