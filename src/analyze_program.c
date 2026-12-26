@@ -766,7 +766,11 @@ int prog_stmt_call_executable(Compiler *c, int id, int ci) {
   /* ...and so is one that finds none of the program's methods of its name
      where it runs (`zz` before `def self.zz`): CRuby's NameError there
      (cplan_missing) */
-  if (!is_user && cn && ci >= 0 && !is_class_body_acting_name(cn) && !blk_arg) {
+  /* (a visibility word is Module's where none of the program's is in force yet, `private_class_method :m` ahead of
+     an `extend` of a module that defines one: the word the record reads, a declaration) */
+  int builtin_word = cn && (visibility_of_name(cn) || class_method_vis_of_name(cn)) &&
+                     core_method_vis(ci >= 0 && comp_class_is_module(c, &c->classes[ci]) ? "Module" : "Class", cn, 1, NULL) > 0;
+  if (!is_user && cn && ci >= 0 && !is_class_body_acting_name(cn) && !blk_arg && !builtin_word) {
     char st[160];
     int an = -1;
     is_user = cplan_missing(c, id, st, sizeof st, &an) != CM_NONE;
@@ -1089,8 +1093,10 @@ int prog_stmt_quiet(const NodeTable *nt, int st) {
    stack of the roots whose cycle is open, nstk deep; cur, the root being
    walked, 0 for none. bodies: the walk is of a body a call may run.
    marked: per root, 1 << load once its list is marked (prog_rescue_mark_in).
-   edits: the program may take a method away or run a definition hook (prog_alias_quiet). */
-typedef struct { Compiler *c; unsigned char *file, *marked; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies, edits; } LoadSrc;
+   edits: the program may take a method away or run a definition hook (prog_alias_quiet); may: the walk is inside a
+   statement that does not run for sure, where no declaration counts as quiet; definer: the program may give a
+   define_method of its own, whose call may raise. */
+typedef struct { Compiler *c; unsigned char *file, *marked; int jumps, le; unsigned char *seen; int *idx, *low, *stk, nstk, next, cur, bodies, edits, may, unsure, definer; } LoadSrc;
 static int prog_load_src(LoadSrc *s, int n);
 static int prog_load_src_kids(LoadSrc *s, int n) {
   const NodeTable *nt = s->c->nt;
@@ -1410,6 +1416,87 @@ static int prog_alias_names(const NodeTable *nt, int st, const char **nw, const 
   *od = o >= 0 ? vis_arg_name(nt, o) : NULL;
   return *nw && *od;
 }
+/* The names the statements of a rescued begin's list have made so far, and not taken away since: a def's, an alias's
+   and an attr_reader's in `plain`, an attr_writer's (without its `=`) in `writers` */
+typedef struct { ANameHash at; char *on; int cap; } DeclNames;
+typedef struct { DeclNames plain, writers; int definer; } DeclIndex;
+static void prog_names_set(DeclNames *d, const char *nm) {
+  int i = anh_find(&d->at, nm);
+  if (i < 0) {
+    anh_add(&d->at, nm);
+    i = anh_find(&d->at, nm);
+    SP_VEC_ENSURE(d->on, d->cap, i + 1, 16);
+  }
+  d->on[i] = 1;
+}
+static int prog_names_on(const DeclNames *d, const char *nm) {
+  int i = anh_find(&d->at, nm);
+  return i >= 0 && d->on[i];
+}
+static void prog_index_free(DeclIndex *x) {
+  anh_free(&x->plain.at); anh_free(&x->writers.at);
+  free(x->plain.on); free(x->writers.on);
+}
+/* Has the list defined name `want`? */
+static int prog_index_has(const DeclIndex *x, const char *want) {
+  if (prog_names_on(&x->plain, want)) return 1;
+  size_t n = strlen(want);
+  if (n < 2 || want[n - 1] != '=') return 0;
+  char *base = sp_xstrdup(want);
+  base[n - 1] = 0;
+  int on = prog_names_on(&x->writers, base);
+  free(base);
+  return on;
+}
+/* The name a `define_method(:name) { }` with a literal name and block of its own defines, or NULL */
+static const char *prog_define_method_literal(const NodeTable *nt, int st) {
+  int ac = 0, b = nt_ref(nt, st, "block");
+  const int *av = nt_call_args(nt, st, &ac);
+  return ac == 1 && b >= 0 && nt_kind(nt, b) == NK_BlockNode ? vis_arg_name(nt, av[0]) : NULL;
+}
+/* The index after statement st */
+static void prog_index_add(DeclIndex *x, const NodeTable *nt, int st) {
+  const char *nw, *od;
+  if (nt_kind(nt, st) == NK_DefNode) {
+    if (nt_ref(nt, st, "receiver") < 0) prog_names_set(&x->plain, nt_str(nt, st, "name"));
+  }
+  else if (prog_alias_names(nt, st, &nw, &od)) prog_names_set(&x->plain, nw);
+  else if (nt_kind(nt, st) == NK_UndefNode) {
+    int n = 0;
+    const int *u = nt_arr(nt, st, "names", &n);
+    for (int q = 0; q < n; q++) {
+      const char *un = nt_kind(nt, u[q]) == NK_SymbolNode ? nt_str(nt, u[q], "value") : NULL;
+      if (!un) {
+        if (x->plain.cap) memset(x->plain.on, 0, (size_t)x->plain.cap);
+        if (x->writers.cap) memset(x->writers.on, 0, (size_t)x->writers.cap);
+        continue;
+      }
+      int i = anh_find(&x->plain.at, un);
+      if (i >= 0) x->plain.on[i] = 0;
+      size_t len = strlen(un);
+      if (len < 2 || un[len - 1] != '=') continue;
+      for (int w = 0; w < x->writers.at.n; w++)
+        if (!strncmp(x->writers.at.key[w], un, len - 1) && !x->writers.at.key[w][len - 1]) x->writers.on[w] = 0;
+    }
+  }
+  else if (nt_kind(nt, st) == NK_CallNode && nt_ref(nt, st, "receiver") < 0) {
+    const char *nm = nt_str(nt, st, "name");
+    int reads = nm && (sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_accessor"));
+    int writes = nm && (sp_streq(nm, "attr_writer") || sp_streq(nm, "attr_accessor"));
+    if (nm && sp_streq(nm, "define_method")) {
+      const char *a = prog_define_method_literal(nt, st);
+      if (a) prog_names_set(&x->plain, a);
+    }
+    if (!reads && !writes) return;
+    int ac = 0;
+    const int *av = nt_call_args(nt, st, &ac);
+    for (int q = 0; q < ac; q++) {
+      const char *a = vis_arg_name(nt, av[q]);
+      if (a && reads) prog_names_set(&x->plain, a);
+      if (a && writes) prog_names_set(&x->writers, a);
+    }
+  }
+}
 /* Does a statement of the first i of list v make the instance method name (a def, or with al an alias)? */
 static int prog_stmts_make(const NodeTable *nt, const int *v, int i, const char *name, int al) {
   for (int j = 0; j < i; j++) {
@@ -1422,11 +1509,11 @@ static int prog_stmts_make(const NodeTable *nt, const int *v, int i, const char 
 /* Does alias v[i] of a rescued begin's list v raise nothing: its original is made by a statement of the list ahead of it
    (each of which is quiet), or by a def of the list the begin stands in ahead of the begin, in a program that takes no
    method away and runs no definition hook (LoadSrc.edits)? */
-static int prog_alias_quiet(const LoadSrc *s, const int *v, int i) {
+static int prog_alias_quiet(const LoadSrc *s, const int *v, int i, const DeclIndex *x) {
   const NodeTable *nt = s->c->nt;
   const char *nw, *od;
   if (s->edits || !prog_alias_names(nt, v[i], &nw, &od)) return 0;
-  if (prog_stmts_make(nt, v, i, od, 1)) return 1;
+  if (prog_index_has(x, od)) return 1;
   const int *par = comp_parent_map(s->c);
   int list = par[v[i]], b = list >= 0 ? par[list] : -1, up = b >= 0 && nt_kind(nt, b) == NK_BeginNode ? par[b] : -1, m = 0, at = 0;
   if (up < 0 || nt_kind(nt, up) != NK_StatementsNode || nt_ref(nt, b, "statements") != list) return 0;
@@ -1462,17 +1549,116 @@ static int prog_edits_methods(const Compiler *c, int hooks) {
   }
   return 0;
 }
+/* Where statement st stands: in a class, module or singleton class body, at the top level, or (0) in a block, whose
+   self may be any object */
+enum { PROG_AT_TOP = 1, PROG_IN_BODY = 2 };
+static int prog_decl_place(Compiler *c, int st) {
+  const int *par = comp_parent_map(c);
+  for (int p = par[st]; p >= 0; p = par[p]) {
+    NodeKind k = nt_kind(c->nt, p);
+    if (k == NK_ClassNode || k == NK_ModuleNode || k == NK_SingletonClassNode) return PROG_IN_BODY;
+    if (k == NK_BlockNode || k == NK_LambdaNode || k == NK_DefNode) return 0;
+  }
+  return PROG_AT_TOP;
+}
+/* Is statement v[i] of a rescued begin's list a declaration that cannot raise there: a visibility word with no
+   argument, an attr_* of literal names, or an `undef` or visibility word of names a `def` or an attr_* earlier in
+   the list defines? (An alias is prog_alias_quiet's.) Any other may raise (a NameError of a name not there yet). */
+static int prog_decl_quiet(const NodeTable *nt, int st, const DeclIndex *x, int place) {
+  int ac = 0;
+  if (!place) return 0;
+  const int *av = NULL;
+  if (nt_kind(nt, st) == NK_UndefNode) av = nt_arr(nt, st, "names", &ac);
+  else {
+    if (nt_kind(nt, st) != NK_CallNode || nt_ref(nt, st, "receiver") >= 0) return 0;
+    const char *nm = nt_str(nt, st, "name");
+    /* (main has no define_method) */
+    if (nm && sp_streq(nm, "define_method"))
+      return !x->definer && place == PROG_IN_BODY && prog_define_method_literal(nt, st) != NULL;
+    if (nt_ref(nt, st, "block") >= 0) return 0;
+    av = nt_call_args(nt, st, &ac);
+    /* (main has `public` and `private` alone of these: it has no protected and no attr_*) */
+    if (place == PROG_AT_TOP && !(nm && (sp_streq(nm, "private") || sp_streq(nm, "public")))) return 0;
+    if (nm && (sp_streq(nm, "attr_reader") || sp_streq(nm, "attr_writer") || sp_streq(nm, "attr_accessor"))) {
+      /* (a name that is no identifier raises NameError) */
+      for (int q = 0; q < ac; q++) {
+        const char *a = vis_arg_name(nt, av[q]);
+        if (!is_identifier_method_name(a) || strchr("?!", a[strlen(a) - 1])) return 0;
+      }
+      return 1;
+    }
+    if (!nm || !(sp_streq(nm, "private") || sp_streq(nm, "public") || sp_streq(nm, "protected"))) return 0;
+  }
+  for (int q = 0; q < ac; q++) {
+    const char *want = av[q] >= 0 ? vis_arg_name(nt, av[q]) : NULL;
+    if (!want || !prog_index_has(x, want)) return 0;
+    /* (a name `undef` is handed twice is gone at the second) */
+    for (int p = 0; nt_kind(nt, st) == NK_UndefNode && p < q; p++)
+      if (sp_streq(vis_arg_name(nt, av[p]), want)) return 0;
+  }
+  return 1;
+}
+static int prog_decl_word(const char *n) {
+  static const char *const words[] = { "private", "public", "protected", "attr_reader", "attr_writer", "attr_accessor" };
+  for (size_t i = 0; n && i < sizeof words / sizeof words[0]; i++)
+    if (sp_streq(n, words[i])) return 1;
+  return 0;
+}
+/* May a define_method be one of the program's: a def of the name, or a literal of it, which an alias or a
+   define_method may take? */
+static int prog_own_definer(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d) { const char *n = nt_str(nt, d, "name"); if (n && sp_streq(n, "define_method")) return 1; }
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) { const char *n = nt_str(nt, y, "value"); if (n && sp_streq(n, "define_method")) return 1; }
+  NT_FOREACH_KIND(nt, NK_StringNode, t) { const char *n = vis_arg_name(nt, t); if (n && sp_streq(n, "define_method")) return 1; }
+  return 0;
+}
+/* May code of the program's run at a declaration, or may one raise for a frozen class (alias_unsure)? A definition
+   hook (hooks), or a declaration word that is a method of the program's own: a def of the name anywhere, a module's
+   too, or a literal of it, which a define_method or an alias may take. */
+static int prog_decl_unsure(const Compiler *c, int hooks) {
+  const NodeTable *nt = c->nt;
+  if (hooks || c->alias_unsure) return 1;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) if (prog_decl_word(nt_str(nt, d, "name"))) return 1;
+  NT_FOREACH_KIND(nt, NK_SymbolNode, y) if (prog_decl_word(nt_str(nt, y, "value"))) return 1;
+  NT_FOREACH_KIND(nt, NK_StringNode, t) if (prog_decl_word(vis_arg_name(nt, t))) return 1;
+  return 0;
+}
+/* Does the list take a method away (`undef`, undef_method, remove_method) where one of its statements may raise?
+   No declaration counts as quiet in it then: what an undef that only starts for sure took away is still there, and
+   a clause run for a later raise answers for the list as far as it ran. */
+static int prog_list_undefines(const NodeTable *nt, const int *v, int m, int place, int definer) {
+  int takes = 0, raises = 0;
+  DeclIndex x = { .definer = definer };
+  for (int i = 0; i < m; i++) {
+    const char *nm = nt_kind(nt, v[i]) == NK_CallNode ? nt_str(nt, v[i], "name") : NULL;
+    if (nt_kind(nt, v[i]) == NK_UndefNode || (nm && (sp_streq(nm, "undef_method") || sp_streq(nm, "remove_method")))) takes = 1;
+    if (!prog_stmt_quiet(nt, v[i]) && !prog_decl_quiet(nt, v[i], &x, place)) raises = 1;
+    prog_index_add(&x, nt, v[i]);
+  }
+  prog_index_free(&x);
+  return takes && raises;
+}
 static void prog_rescue_mark(LoadSrc *s, int load, const int *v, int m) {
   NodeTable *nt = (NodeTable *)s->c->nt;
-  int i = 0;
-  for (; i < m && (load ? !prog_load_src(s, v[i]) : prog_stmt_quiet(nt, v[i]) || prog_alias_quiet(s, v, i)); i++) prog_rescue_put(nt, v[i], PROG_RS_SURE);
+  int place = m > 0 ? prog_decl_place(s->c, v[0]) : 0;
+  int i = 0, decl = !load && !s->may && !s->unsure && !prog_list_undefines(nt, v, m, place, s->definer);
+  DeclIndex x = { .definer = s->definer };
+  for (; i < m && (load ? !prog_load_src(s, v[i])
+                       : prog_stmt_quiet(nt, v[i]) || prog_alias_quiet(s, v, i, &x) || (decl && prog_decl_quiet(nt, v[i], &x, place))); i++) {
+    prog_rescue_put(nt, v[i], PROG_RS_SURE);
+    if (!load) prog_index_add(&x, nt, v[i]);
+  }
+  prog_index_free(&x);
   if (i < m) {
     prog_rescue_put(nt, v[i], PROG_RS_STARTS);
     prog_rescue_mark_in(s, load, v[i++]);
   }
   for (; i < m; i++) {
     prog_rescue_put(nt, v[i], PROG_RS_MAY);
+    int was = s->may;
+    s->may = 1;
     prog_rescue_mark_in(s, load, v[i]);
+    s->may = was;
   }
 }
 /* ...the statement lists node n runs where it stands (not a def's or a
@@ -1555,6 +1741,8 @@ static void prog_note_rescues(Compiler *c) {
     if (a >= 0) retry[a] = 1;
   }
   src.edits = prog_edits_methods(c, hooks);
+  src.unsure = prog_decl_unsure(c, hooks);
+  src.definer = prog_own_definer(nt);
   src.idx = scc;
   src.low = scc + nt_nroots(nt) + 1;
   src.stk = scc + 2 * (nt_nroots(nt) + 1);
@@ -1769,6 +1957,125 @@ static int prog_missing_require_rescued(Compiler *c, const int *parent, ProgCons
   return 0;
 }
 
+int prog_file_of_node(const NodeTable *nt, int node) { return prog_file_of(nt, node); }
+/* The files a load of file t runs, t included: the target of every load in each of them, followed (mark[f] = 1). */
+void prog_load_closure(Compiler *c, int t, unsigned char *mark) {
+  const NodeTable *nt = c->nt;
+  int n = nt_nroots(nt);
+  if (t < 0 || t >= n) return;
+  mark[t] = 1;
+  for (int grew = 1; grew; ) {
+    grew = 0;
+    NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+      int f = prog_file_of(nt, ld), to = (int)nt_int(nt, ld, "target_file", -1);
+      if (f >= 0 && mark[f] && to >= 0 && to < n && !mark[to] && !is_load_how_missing(nt_str(nt, ld, "how"))) {
+        mark[to] = 1; grew = 1;
+      }
+    }
+  }
+}
+/* The gem names Kernel#gem finds (builtins/kernel_gem.rb's __sp_gem_names), or NULL where the helper is not
+   spliced; *n their count */
+static const int *prog_gem_names(const NodeTable *nt, int *n) {
+  *n = 0;
+  NT_FOREACH_KIND(nt, NK_DefNode, d) {
+    if (!sp_streq(nt_str(nt, d, "name"), "__sp_gem_names")) continue;
+    int body = nt_ref(nt, d, "body"), bn = 0;
+    const int *bv = body >= 0 && nt_kind(nt, body) == NK_StatementsNode ? nt_arr(nt, body, "body", &bn) : NULL;
+    if (bn == 1 && nt_kind(nt, bv[0]) == NK_ArrayNode) return nt_arr(nt, bv[0], "elements", n);
+  }
+  return NULL;
+}
+/* The name of gem call `id` (`gem "x"`, which desugar_kernel_gem renames __sp_kernel_gem) when it is one no gem
+   answers, a String literal not among Kernel#gem's names; NULL for any other call */
+static const char *prog_missing_gem(const NodeTable *nt, int id) {
+  const char *cn = nt_str(nt, id, "name");
+  if (!cn || !(sp_streq(cn, "gem") || sp_streq(cn, "__sp_kernel_gem"))) return NULL;
+  int r = nt_ref(nt, id, "receiver");
+  if (r >= 0 && nt_kind(nt, r) != NK_SelfNode && !(nt_is_const_ref_kind(nt_kind(nt, r)) && sp_streq(nt_str(nt, r, "name"), "Kernel")))
+    return NULL;
+  int argc = 0;
+  const int *argv = nt_call_args(nt, id, &argc);
+  const char *g = argc >= 1 && nt_kind(nt, argv[0]) == NK_StringNode ? nt_str(nt, argv[0], "content") : NULL;
+  int gn = 0;
+  const int *gv = g ? prog_gem_names(nt, &gn) : NULL;
+  if (!gv) return NULL;
+  for (int i = 0; i < gn; i++)
+    if (nt_kind(nt, gv[i]) == NK_StringNode && sp_streq(nt_str(nt, gv[i], "content"), g)) return NULL;
+  return g;
+}
+/* Can running the files marked raise a LoadError (a Gem::MissingSpecError included)? A require of no file, a gem
+   no gem answers or one whose name is computed, a require, load or gem left a call (a computed path), or a
+   LoadError the code names. A file of none of these cannot: its requires are compiled in. */
+int prog_files_may_raise_load_error(Compiler *c, const unsigned char *mark) {
+  const NodeTable *nt = c->nt;
+  static const NodeTable *at; static int at_count = -1; static unsigned char *raises;
+  int n = nt_nroots(nt);
+  if (at != nt || at_count != nt->count) {
+    free(raises);
+    raises = sp_xcalloc((size_t)n + 1, 1);
+    at = nt; at_count = nt->count;
+    NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+      int f = prog_file_of(nt, ld);
+      if (f >= 0 && is_load_how_missing(nt_str(nt, ld, "how"))) raises[f] = 1;
+    }
+    NT_FOREACH_KIND(nt, NK_CallNode, id) {
+      int f = prog_file_of(nt, id);
+      const char *cn = nt_str(nt, id, "name");
+      if (f < 0 || raises[f] || !cn) continue;
+      int gem = sp_streq(cn, "gem") || sp_streq(cn, "__sp_kernel_gem");
+      int argc = 0;
+      const int *argv = nt_call_args(nt, id, &argc);
+      if ((gem && (prog_missing_gem(nt, id) || argc < 1 || nt_kind(nt, argv[0]) != NK_StringNode)) ||
+          (nt_ref(nt, id, "receiver") < 0 && (sp_streq(cn, "require") || sp_streq(cn, "require_relative") || sp_streq(cn, "load"))))
+        raises[f] = 1;
+    }
+    const NodeKind ck[2] = { NK_ConstantReadNode, NK_ConstantPathNode };
+    for (int q = 0; q < 2; q++)
+      NT_FOREACH_KIND(nt, ck[q], id) {
+        int f = prog_file_of(nt, id);
+        const char *cn = nt_str(nt, id, "name");
+        if (f >= 0 && cn && (sp_streq(cn, "LoadError") || sp_streq(cn, "MissingSpecError") || sp_streq(cn, "MissingSpecVersionError")))
+          raises[f] = 1;
+      }
+  }
+  for (int f = 0; f < n; f++) if (mark[f] && raises[f]) return 1;
+  return 0;
+}
+/* Is LoadNode ld an autoload of a name written out whose load may raise a LoadError? */
+int prog_autoload_may_raise_load_error(Compiler *c, int ld) {
+  const NodeTable *nt = c->nt;
+  if (!nt_int(nt, ld, "autoload", 0) || !nt_str(nt, ld, "au_name")) return 0;
+  if (is_load_how_missing(nt_str(nt, ld, "how"))) return 1;
+  unsigned char *mark = sp_xcalloc((size_t)nt_nroots(nt) + 1, 1);
+  prog_load_closure(c, (int)nt_int(nt, ld, "target_file", -1), mark);
+  int may = prog_files_may_raise_load_error(c, mark);
+  free(mark);
+  return may;
+}
+/* The constant an autoload whose load runs file f registers, "Owner::Name" (the owner by its last name, none on
+   main), into buf; 0 when no autoload's load runs f */
+int prog_autoload_const_of_file(Compiler *c, int f, char *buf, size_t bn) {
+  const NodeTable *nt = c->nt;
+  int n = nt_nroots(nt);
+  if (f < 0 || f >= n) return 0;
+  unsigned char *mark = sp_xcalloc((size_t)n + 1, 1);
+  int found = 0;
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    if (!nt_int(nt, ld, "autoload", 0) || !nt_str(nt, ld, "au_name")) continue;
+    memset(mark, 0, (size_t)n + 1);
+    prog_load_closure(c, (int)nt_int(nt, ld, "target_file", -1), mark);
+    if (!mark[f]) continue;
+    const char *ow = nt_str(nt, ld, "au_owner");
+    if (ow && !sp_streq(ow, "Object")) snprintf(buf, bn, "%s::%s", ow, nt_str(nt, ld, "au_name"));
+    else snprintf(buf, bn, "%s", nt_str(nt, ld, "au_name"));
+    found = 1;
+    break;
+  }
+  free(mark);
+  return found;
+}
+
 /* The warning a require of no file gets where the program runs it (seen,
    prog_reach), unless an enclosing rescue clause catches the LoadError it
    raises (prog_missing_require_rescued: the fat-binary fallback,
@@ -1799,8 +2106,30 @@ static void prog_warn_missing(Compiler *c, const unsigned char *seen) {
               nt_str(nt, id, "path"));
       exit(1);
     }
-    fprintf(stderr, "warning: %s:%lld: cannot load such file -- %s (the %s raises LoadError when it runs)\n",
-            file ? file : "-", nt_int(nt, id, "node_line", 0), nt_str(nt, id, "path"), nt_str(nt, id, "method"));
+    char au[256];
+    const char *an = nt_int(nt, id, "autoload", 0) ? nt_str(nt, id, "au_name") : NULL, *ow = an ? nt_str(nt, id, "au_owner") : NULL;
+    if (ow) snprintf(au, sizeof au, "%s%s%s", sp_streq(ow, "Object") ? "" : ow, sp_streq(ow, "Object") ? "" : "::", an);
+    if (ow || prog_autoload_const_of_file(c, prog_file_of(nt, id), au, sizeof au))
+      fprintf(stderr, "warning: %s:%lld: cannot load such file -- %s (the LoadError is raised where %s is first used)\n",
+              file ? file : "-", nt_int(nt, id, "node_line", 0), nt_str(nt, id, "path"), au);
+    else
+      fprintf(stderr, "warning: %s:%lld: cannot load such file -- %s (the %s raises LoadError when it runs)\n",
+              file ? file : "-", nt_int(nt, id, "node_line", 0), nt_str(nt, id, "path"), nt_str(nt, id, "method"));
+  }
+  /* ...and a gem no gem answers (Kernel#gem's Gem::MissingSpecError) */
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (seen[id] != 1) continue;
+    const char *g = prog_missing_gem(nt, id);
+    if (!g || prog_missing_require_rescued(c, parent, &cs_idx, id)) continue;
+    int r = prog_root_of(c, parent, id);
+    const char *file = r >= 0 ? nt_str(nt, r, "file_path") : nt_file_path(nt, (int)nt_int(nt, id, "node_file", 0));
+    char au[256];
+    if (prog_autoload_const_of_file(c, prog_file_of(nt, id), au, sizeof au))
+      fprintf(stderr, "warning: %s:%lld: could not find gem '%s' (the Gem::MissingSpecError is raised where %s is first used)\n",
+              file ? file : "-", nt_int(nt, id, "node_line", 0), g, au);
+    else
+      fprintf(stderr, "warning: %s:%lld: could not find gem '%s' (the gem raises Gem::MissingSpecError when it runs)\n",
+              file ? file : "-", nt_int(nt, id, "node_line", 0), g);
   }
   free(dstate);
   free(cs_idx.shared.slots);
