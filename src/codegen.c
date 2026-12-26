@@ -22482,8 +22482,11 @@ static void emit_super_clamp_call(int self, int ga, int lo, int hi, int missing,
     buf_printf(b, "%s%s(_t%d, _t%d, _t%d%s)", prefix, suffix, self, lo, hi, extra);
 }
 
-static void emit_super_comparison_call(int clamp, int self, int ga, const int *args, int missing, Buf *b) {
+/* (op: the operator of BSUP_COMP_OP, else NULL. Comparable#== is guarded against a <=> that asks == back.) */
+static void emit_super_comparison_call(int clamp, const char *op, int self, int ga, const int *args, int missing, Buf *b) {
   if (clamp) emit_super_clamp_call(self, ga, args[0], args[1], missing, b);
+  else if (op && !missing && sp_streq(op, "==")) buf_printf(b, "sp_poly_cmp_eq_guarded(_t%d, _t%d)", self, args[0]);
+  else if (op && !missing) buf_printf(b, "(sp_bool)(sp_poly_cmp_ck(_t%d, _t%d) %s 0)", self, args[0], op);
   else if (missing) buf_printf(b, "(sp_raise_nomethod(sp_nomethod_msg(\"<=>\", _t%d)), (sp_bool)0)", self);
   else buf_printf(b, "(sp_bool)(sp_poly_cmp_ck(_t%d, _t%d) >= 0 && sp_poly_cmp_ck(_t%d, _t%d) <= 0)",
                   self, args[0], self, args[1]);
@@ -22491,9 +22494,10 @@ static void emit_super_comparison_call(int clamp, int self, int ga, const int *a
 
 static void emit_super_comparable(Compiler *c, int id, Scope *s, BsuperArm arm, Buf *b) {
   int clamp = arm == BSUP_COMP_CLAMP;
+  const char *op = arm == BSUP_COMP_OP ? comp_scope_def_name(c, comp_super_site(c, s)) : NULL;
   Buf rb = {0};
   buf_puts(&rb, "({ ");
-  int ga = emit_super_gathered_args(c, id, s, 2, &rb);
+  int ga = emit_super_gathered_args(c, id, s, op ? 1 : 2, &rb);
   int self = ++g_tmp;
   buf_printf(&rb, "sp_RbVal _t%d = ", self);
   emit_boxed_text(c, ty_object(s->class_id), g_cg.self.self, &rb);
@@ -22506,7 +22510,7 @@ static void emit_super_comparable(Compiler *c, int id, Scope *s, BsuperArm arm, 
     int n;
     const int *av = nt_call_args(c->nt, id, &n);
     if (fwd) n = s->nparams - (ga == -2);
-    int count = clamp && n == 1 ? 1 : 2;
+    int count = op || (clamp && n == 1) ? 1 : 2;
     for (int i = 0; i < count; i++) {
       args[i] = ++g_tmp;
       buf_printf(&rb, "sp_RbVal _t%d = ", args[i]);
@@ -22521,12 +22525,12 @@ static void emit_super_comparable(Compiler *c, int id, Scope *s, BsuperArm arm, 
   if (guard > 0) {
     int parens = clamp && ga >= 0;
     buf_printf(&rb, "_t%d ? %s", guard, parens ? "(" : "");
-    emit_super_comparison_call(clamp, self, ga, args, 1, &rb);
+    emit_super_comparison_call(clamp, op, self, ga, args, 1, &rb);
     buf_puts(&rb, parens ? ") : (" : " : ");
-    emit_super_comparison_call(clamp, self, ga, args, 0, &rb);
+    emit_super_comparison_call(clamp, op, self, ga, args, 0, &rb);
     if (parens) buf_puts(&rb, ")");
   }
-  else emit_super_comparison_call(clamp, self, ga, args, guard < 0, &rb);
+  else emit_super_comparison_call(clamp, op, self, ga, args, guard < 0, &rb);
   buf_puts(&rb, "; })");
   Repr r = repr_of(c, id);
   if (clamp && r.kind != RK_BOXED) emit_unbox_text(c, r.as_ty, rb.p, b);
@@ -24015,7 +24019,7 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     }
     /* `super` in a Data's own with no ancestor defines is Data#with */
     if (barm == BSUP_DATA_WITH) { emit_super_data_with(c, id, s, b); return; }
-    if (barm == BSUP_COMP_CLAMP || barm == BSUP_COMP_BETWEEN) {
+    if (barm == BSUP_COMP_CLAMP || barm == BSUP_COMP_BETWEEN || barm == BSUP_COMP_OP) {
       emit_super_comparable(c, id, s, barm, b);
       return;
     }

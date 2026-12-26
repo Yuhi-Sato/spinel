@@ -3042,6 +3042,20 @@ static int prepend_over_undef(Compiler *c, int mi, const char *uname) {
 static int super_layer_entry(Compiler *c, int id, int t);
 static int super_guard_entry(Compiler *c, int id, int t);
 static int super_through_guard(Compiler *c, int t);
+/* Does Comparable or Enumerable, which class cls includes, answer the super from cls's own method uname ahead of a
+   method of the program above cls? The include stands between cls and its superclass par, where no class above has
+   the module already (else the include is a no-op); above cls the lookup's own order says (comp_enum_answers_first) */
+static int super_mixin_first(Compiler *c, int cls, int par, const char *uname) {
+  int cmp = is_comparable_module_method(uname);
+  if ((!cmp && !name_is_enumerable_module_method(uname)) || cls < 0 || par < 0 || comp_class_is_module(c, &c->classes[cls])) return 0;
+  int above = 0, n = 0;
+  for (int k = par; !above && k >= 0 && k < c->nclasses && n < c->nclasses; k = c->classes[k].parent, n++) {
+    above = cmp ? comp_comparable_reaches(c, k) : comp_enum_reaches(c, k);
+    if (k == c->classes[k].parent) break;
+  }
+  if (!above) return cmp ? comp_comparable_reaches(c, cls) : comp_enum_reaches(c, cls);
+  return cmp ? comp_comparable_answers_first(c, -1, par, uname) : comp_enum_answers_first(c, -1, par, uname);
+}
 int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
   const Scope *s = comp_super_site(c, s0);
   const char *shadow = comp_super_shadow(c, s);
@@ -3079,6 +3093,10 @@ int cplan_super_target(Compiler *c, int id, const Scope *s0, MethodLookup *ml) {
     return -1;
   }
   int mi = cplan_super_chain_mi(c, id, s, par, uname, ml);
+  if (mi >= 0 && id >= 0 && !s->is_cmethod && super_mixin_first(c, s->class_id, par, uname)) {
+    *ml = (MethodLookup){ .kind = ML_NONE, .def_class = -1, .from = par, .bowner = comp_super_bowner(c, s, uname) };
+    return -1;
+  }
   /* (a guarded copy the chain reaches: its entry for a super, whose miss raises super's own NoMethodError) */
   int e = mi >= 0 && id >= 0 && c->ver_built ? super_guard_entry(c, id, c->scopes[mi].entry == ENTRY_TABLE && c->scopes[mi].mixin_guarded ? c->scopes[mi].guard_behind : mi) : -1;
   if (e >= 0) { ml->kind = ML_ENTRY; ml->why = 0; return e; }
@@ -3150,6 +3168,7 @@ static int cplan_owner_arity(const char *uname, const char *bowner, int *lo, int
   if (bowner && sp_streq(bowner, "Comparable") && uname) {
     if (sp_streq(uname, "clamp")) { *lo = 1; *hi = 2; *lo_exp = "1..2"; *hi_exp = "1..2"; return 1; }
     if (sp_streq(uname, "between?")) { *lo = 2; *hi = 2; *lo_exp = "2"; *hi_exp = "2"; return 1; }
+    if (is_comparable_module_method(uname)) { *lo = *hi = 1; *lo_exp = *hi_exp = "1"; return 1; }   /* (the operators) */
   }
   const char *cls = builtin_owner_kind(bowner) == BOWN_KERNEL || slot == CORE_BASIC_OBJECT || slot == CORE_OBJECT ? "Object" : bowner;
   return bowner && uname && builtin_class_arity_spec(cls, uname, lo, hi, lo_exp, hi_exp);
@@ -3189,8 +3208,7 @@ static const char *cplan_count_owner(Compiler *c, const Scope *s, const char *un
   if (!bowner && !s->is_cmethod && uname && is_initialize_name(uname) && cplan_init_reaches_basic(c, s->class_id))
     return "BasicObject";
   if (!bowner && !s->is_cmethod && s->class_id >= 0 && uname &&
-      (sp_streq(uname, "clamp") || sp_streq(uname, "between?")) &&
-      cplan_super_reaches_comparable(c, -1, s, uname))
+      is_comparable_module_method(uname) && cplan_super_reaches_comparable(c, -1, s, uname))
     return "Comparable";
   if (bowner || !s->is_cmethod || s->class_id < 0) return bowner;
   ClassSuperArm csa = class_super_arm(uname);
@@ -3620,8 +3638,7 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
   default: break;
   }
   if (is_with_name(uname) && ci->is_struct && ci->is_data) return BSUP_DATA_WITH;
-  const char *comp_own = ((sp_streq(uname, "clamp") || sp_streq(uname, "between?")) &&
-                          cplan_super_reaches_comparable(c, id, s, uname)) ? "Comparable" : NULL;
+  const char *comp_own = is_comparable_module_method(uname) && cplan_super_reaches_comparable(c, id, s, uname) ? "Comparable" : NULL;
   if (comp_own) {
     if (cplan_super_count_fails(c, id, s, uname, comp_own, &exp) >= 0) return BSUP_ARITY;
     if (sp_streq(uname, "clamp")) {
@@ -3629,7 +3646,7 @@ static BsuperArm cplan_super_instance_arm(Compiler *c, int id, const Scope *s, c
           cplan_super_arm_takes(c, id, s, uname, comp_own, unread))
         return BSUP_COMP_CLAMP;
     } else if (cplan_super_arm_takes(c, id, s, uname, comp_own, unread)) {
-      return BSUP_COMP_BETWEEN;
+      return sp_streq(uname, "between?") ? BSUP_COMP_BETWEEN : BSUP_COMP_OP;
     }
   }
   if (ci->is_struct && builtin_owner_kind(bowner) == BOWN_STRUCT && cplan_struct_conv_super(c, id, s, uname, ci->is_data))

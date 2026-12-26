@@ -19631,12 +19631,14 @@ static int desugar_enum_method_recv(Compiler *c) {
       if (ocid < c->nclasses && c->classes[ocid].is_data) continue;
       /* a class without an #each that answers the name itself has the name
          it was called by back (detect, renamed to find by the pre-pass) */
-      if (qn != nm && !comp_enum_answers_first(c, id, ocid, qn)) { changed |= enum_unrename(nt, id); continue; }
+      /* (the class's own, but for a lowered super into Enumerable's, lower_builtin_supers) */
+      int esup = nt_int(nt, id, "enum_super", 0) && cplan_builtin_call(c, id);
+      if (qn != nm && !esup && !comp_enum_answers_first(c, id, ocid, qn)) { changed |= enum_unrename(nt, id); continue; }
       if (!demr_class_may_have_e2a(&ctx, ocid)) continue;
       if (call_target(c, id, ocid, "__enum_to_a", CT_METHODS, NULL) < 0) continue;
       /* (a class whose method_missing answers each, synth_enum_to_a: its each is that method_missing's) */
       if (sp_streq(nm, "each") && call_target(c, id, ocid, "each", CT_METHODS, NULL) < 0) continue;
-      if (!comp_enum_answers_first(c, id, ocid, qn)) continue;   /* the class's own */
+      if (!esup && !comp_enum_answers_first(c, id, ocid, qn)) continue;
       /* (an undef of the name that has run at the call: the call's NoMethodError, as for an explicit receiver) */
       if (cplan_enum_undefined(c, id, ocid, qn) && !enum_sub_defines(c, ocid, qn)) { changed |= enum_unrename(nt, id); continue; }
       /* (one given arguments for #each takes self for its receiver, and the
@@ -19693,10 +19695,12 @@ static int desugar_enum_method_recv(Compiler *c) {
     if (rk == NK_CallNode) {
       const char *rn = nt_str(nt, recv, "name");
       /* (one made on an object receiver that has since widened to a value known only at run time, a method that
-         answers an empty Array or a Struct: the call takes its receiver back, for the split by class below) */
+         answers an empty Array or a Struct: the call takes its receiver back, for the split by class below; or that
+         has settled as an Enumerator, a method whose blockless super is Enumerable's each_cons) */
       if (nt_int(nt, recv, "e2a_obj_wrap", 0)) {
         int wr = nt_ref(nt, recv, "receiver");
-        if (wr >= 0 && infer_type(c, wr) == TY_POLY) {
+        TyKind wt = wr >= 0 ? infer_type(c, wr) : TY_UNKNOWN;
+        if (wt == TY_POLY || wt == TY_ENUMERATOR) {
           nt_node_set_ref(nt, id, "receiver", wr);
           nt_node_set_int(nt, recv, "e2a_obj_wrap", 0);
           changed = 1;
@@ -53790,6 +53794,11 @@ static int enum_super_counts(const char *name, int *lo, int *hi) {
   }
   return 0;
 }
+/* Is call n the lowered super's call of mn, by its name or the one mark_enum_super renamed (detect, now find)? */
+static int lbs_named(const NodeTable *nt, int n, const char *mn) {
+  const char *nm = nt_str(nt, n, "name"), *on = nt_str(nt, n, "orig_name");
+  return (nm && sp_streq(nm, mn)) || (on && sp_streq(on, mn));
+}
 static void lower_builtin_supers(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int n0 = nt->count;
@@ -53825,6 +53834,10 @@ static void lower_builtin_supers(Compiler *c) {
     /* (Enumerable's method, which no builtin owner carries: the site's copy desugar_builtins made answers it) */
     int ecopy = (int)nt_int(nt, id, "enum_copy", -1);
     /* (a reopened Array, Hash or Range has Enumerable behind the builtin: reopen_enum_super) */
+    /* (a Kernel function of a name Enumerable has too, select: Enumerable stands ahead of Kernel on the chain) */
+    if (path == BSP_KERNEL && sp.mi < 0 && !s->is_cmethod && mname && st->class_id >= 0 && comp_enum_reaches(c, st->class_id) &&
+        core_method_vis("Enumerable", mname, 0, NULL) == 1)
+      path = BSP_NONE;
     int relems = 0, reopen_enum = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname && reopen_enum_super(c, st, mname, &relems);
     int enum_super = path == BSP_NONE && sp.mi < 0 && !s->is_cmethod && mname &&
                      (comp_enum_reaches(c, st->class_id) || reopen_enum || an_builtin_root_enum_each(c, st->class_id, mname)) &&
@@ -53838,10 +53851,21 @@ static void lower_builtin_supers(Compiler *c) {
     unsigned sh = cplan_super_args_shape(c, id, s);
     int bare = k == NK_ForwardingSuperNode || (path == BSP_OBJECT && (sh & SAS_BARE));
     int args = bare ? super_zsuper_args(c, id, s, par0, enum_super || path == BSP_ARRAY || k == NK_SuperNode) : nt_ref(nt, id, "arguments");
-    /* (a splat into Enumerable's method is spread over the counts it takes, where the facts bound them; else, and
-       with keywords, which none takes, the super stays) */
+    /* (a splat into Enumerable's method is spread over the counts it takes, where the facts bound them; with
+       keywords, which none takes, the super stays) */
     int range[2], enum_spread = enum_super && (sh & SAS_SPLAT) && enum_super_counts(mname, &range[0], &range[1]);
-    if (enum_super && ((bare && args < 0) || (sh & SAS_KW) || ((sh & SAS_SPLAT) && !enum_spread))) continue;
+    if (enum_super && (sh & SAS_SPLAT) && !enum_spread) {
+      /* (one that hands its arguments on to #each: over the few counts an #each takes; find and to_set over none,
+         as the call layer has no form of find's ifnone without a block) */
+      if (enum_each_args_name(mname)) range[0] = 0, range[1] = 2, enum_spread = 1;
+      else if (is_find_alias(mname) || sp_streq(mname, "to_set")) range[0] = range[1] = 0, enum_spread = 1;
+    }
+    /* (slice_after takes a pattern or a block, whose form the facts leave out) */
+    if (enum_super && (sh & SAS_SPLAT) && sp_streq(mname, "slice_after")) range[0] = 0, range[1] = 1, enum_spread = 1;
+    /* (...and one whose counts are not bounded, zip and chain, hands the splat on as it is; not lazy, whose
+       Enumerator::Lazy no method answers) */
+    int enum_pass = enum_super && (sh & SAS_SPLAT) && !enum_spread && !sp_streq(mname, "lazy");
+    if (enum_super && ((bare && args < 0) || (sh & SAS_KW) || ((sh & SAS_SPLAT) && !enum_spread && !enum_pass))) continue;
     if (bare && args < 0) {
       /* (an Array subclass's was refused before, for every such parameter list; the other families keep the
          emission they had, which the corpus answers right for a `to_json(...)` prepended to Array) */
@@ -53909,7 +53933,7 @@ static void lower_builtin_supers(Compiler *c) {
     /* (the call, or each arm of its split on block_given?, takes the site's copy) */
     for (int n = id; (enum_super || (path == BSP_PREPENDED && ecopy >= 0)) && n < m0; n = n == id ? pre : n + 1) {
       if (n >= nt->count) break;
-      if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), mn) && cplan_builtin_call(c, n)) {
+      if (nt_kind(nt, n) == NK_CallNode && lbs_named(nt, n, mn) && cplan_builtin_call(c, n)) {
         if (ecopy >= 0) nt_node_set_int(nt, n, "enum_copy", ecopy);
         mark_enum_super(nt, n, mn);
       }
@@ -53920,10 +53944,10 @@ static void lower_builtin_supers(Compiler *c) {
     if (spread && nt_kind(nt, id) != NK_CallNode && (path == BSP_PREPENDED || enum_super)) {
       int m1 = nt->count;
       for (int n = pre; n < m0 && n < m1; n++)
-        if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), mn) && cplan_builtin_call(c, n))
+        if (nt_kind(nt, n) == NK_CallNode && lbs_named(nt, n, mn) && cplan_builtin_call(c, n))
           super_spread_by_length(c, n, range);
       for (int n = m1; (enum_super || ecopy >= 0) && n < nt->count; n++)
-        if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), mn) && cplan_builtin_call(c, n)) {
+        if (nt_kind(nt, n) == NK_CallNode && lbs_named(nt, n, mn) && cplan_builtin_call(c, n)) {
           if (ecopy >= 0) nt_node_set_int(nt, n, "enum_copy", ecopy);
           mark_enum_super(nt, n, mn);
         }
@@ -53933,7 +53957,7 @@ static void lower_builtin_supers(Compiler *c) {
         super_spread_by_length(c, id, range);
         /* (the arms it made are the site's too) */
         for (int n = m0; (enum_super || (path == BSP_PREPENDED && ecopy >= 0)) && n < nt->count; n++) {
-          if (nt_kind(nt, n) == NK_CallNode && nt_str(nt, n, "name") && sp_streq(nt_str(nt, n, "name"), mn) && cplan_builtin_call(c, n)) {
+          if (nt_kind(nt, n) == NK_CallNode && lbs_named(nt, n, mn) && cplan_builtin_call(c, n)) {
             if (ecopy >= 0) nt_node_set_int(nt, n, "enum_copy", ecopy);
             mark_enum_super(nt, n, mn);
           }

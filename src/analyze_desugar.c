@@ -40104,11 +40104,11 @@ static int and_or_def(const NodeTable *nt, int s) {
 }
 /* The parameters of the stand-in for a builtin mixin's method name (desugar_mixin_stand_ins), the form whose super the
    lowering takes to the mixin's method for every count CRuby's takes; NULL for a name no such form answers, which has
-   no stand-in (chain and zip at any count, lazy, select, slice_after with a block) */
+   no stand-in (lazy, whose Enumerator::Lazy is fused into the call that forces it, and no method answers one) */
 static const char *mixin_stand_in_params(const char *mod, const char *name) {
   static const char *const blk_only[] = { "detect", "find", "each_entry", "each_with_index", "reverse_each", "to_h", NULL };
   static const char *const none[] = { "entries", "to_a", "to_set", NULL };
-  static const char *const skip[] = { "chain", "zip", "lazy", "select", "slice_after", NULL };
+  static const char *const skip[] = { "lazy", NULL };
   if (sp_streq(mod, "Comparable"))
     return sp_streq(name, "<") || sp_streq(name, "<=") || sp_streq(name, ">") || sp_streq(name, ">=") || sp_streq(name, "==") ? "(__sp_mixin_o)"
            : "(*__sp_mixin_a)";
@@ -40121,8 +40121,7 @@ static const char *mixin_stand_in_params(const char *mod, const char *name) {
    not run, or runs later (under a condition, in a loop, a block, a rescued begin or a method's body): the mixin's
    method stands as a method of the class from the include on, `def name(*a, &b) = super`, marked mixin_stand_in.
    Where the def has not run, a call reaches the stand-in and through its super the mixin's method, as it reaches a
-   module's of the program, whose method is a version the load record holds. (Comparable's operators are spelled
-   out, as CRuby's: == the same object or what <=> answers, the others what <=> answers or its ArgumentError.)
+   module's of the program, whose method is a version the load record holds.
    Not in a program that reads a method's owner, lists or edits a method table, captures or aliases a method, or
    hears of defs (mixin_stand_in_seen): there the stand-in would show as the class's own. */
 static int mixin_stand_in_seen(const NodeTable *nt) {
@@ -40178,19 +40177,8 @@ int desugar_mixin_stand_ins(Compiler *c) {
       const char *params = dn && may && !sp_strset_has(&done, dn) && builtin_owns_instance_method(mod, dn) ? mixin_stand_in_params(mod, dn) : NULL;
       if (params) {
         sp_strset_add_ref(&done, dn, 16);
-        char text[512];
-        int ord = sp_streq(mod, "Comparable") && (sp_streq(dn, "<") || sp_streq(dn, "<=") || sp_streq(dn, ">") || sp_streq(dn, ">="));
-        if (sp_streq(mod, "Comparable") && sp_streq(dn, "=="))
-          snprintf(text, sizeof text, "def ==%s = equal?(__sp_mixin_o) || ((__sp_mixin_c = (self <=> __sp_mixin_o)).nil? ? false : __sp_mixin_c == 0)\n", params);
-        /* (and the ordering operators, whose super the lowering does not take: CRuby's, on what <=> answers) */
-        else if (ord)
-          snprintf(text, sizeof text,
-                   "def %s%s = (__sp_mixin_c = (self <=> __sp_mixin_o)).nil? ? "
-                   "raise(::ArgumentError, \"comparison of #{self.class} with #{__sp_mixin_o.is_a?(::Integer) || __sp_mixin_o.is_a?(::Float) || "
-                   "__sp_mixin_o.is_a?(::Symbol) || __sp_mixin_o.nil? || true.equal?(__sp_mixin_o) || false.equal?(__sp_mixin_o) ? "
-                   "__sp_mixin_o.inspect : __sp_mixin_o.class} failed\") : __sp_mixin_c %s 0\n", dn, params, dn);
-        else
-          snprintf(text, sizeof text, "def %s%s = super\n", dn, params);
+        char text[256];
+        snprintf(text, sizeof text, "def %s%s = super\n", dn, params);
         NodeTable *tmp = sp_parse_snippet(text);
         int ts0 = tmp ? nt_ref(tmp, tmp->root_id, "statements") : -1, tn = 0;
         const int *ts = ts0 >= 0 ? nt_arr(tmp, ts0, "body", &tn) : NULL;
