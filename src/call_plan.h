@@ -998,6 +998,10 @@ const LocalVar *cplan_vis_cell_var(Compiler *c, const CallPlan *p);
    itself): the undef has run where it holds *n. NULL where there is none, where the method has another version there,
    and for a cell no emitted code reads. */
 const LocalVar *cplan_undef_cell_var(Compiler *c, int cls, int above, const char *name, int *n);
+/* The cells of the undefs a super_method of a Method of scope mi passes on its way to the class of the method it names
+   (cplan_super_method_target): one that has run, its cell g[i] holding n[i], stops the lookup, and the super_method is
+   nil. How many, at most max. */
+int cplan_super_undefs(Compiler *c, int mi, const LocalVar **g, int *n, int max);
 /* Does a module Object includes have a method `name` of its own, which answers a call on any object while a private
    top-level def of the name has not run? */
 int cplan_object_mixin_answers(Compiler *c, const char *name);

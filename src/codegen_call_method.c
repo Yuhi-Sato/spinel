@@ -1994,6 +1994,24 @@ static void emit_super_target(Compiler *c, int parent, SuperCapture sc, Buf *b) 
   else emit_super_method_value_on(c, sc.recv, sc.source, parent, sc.unbound, sc.self, b);
 }
 
+/* The test that an undef between the class of method mi and the class of the method its super_method names has run
+   (cplan_super_undefs), which makes the super_method nil: written as `a == 1 || b == 2`; 0, nothing written, where the
+   way holds none */
+static int emit_super_undef_test(Compiler *c, int mi, Buf *b) {
+  const LocalVar *g[8];
+  int v[8], n = cplan_super_undefs(c, mi, g, v, 8);
+  for (int i = 0; i < n; i++) {
+    if (i) buf_puts(b, " || ");
+    emit_vis_cell_eq(c, g[i], v[i], b);
+  }
+  return n;
+}
+/* ...as the head of the conditional whose else is the super_method's value */
+static void emit_super_undef_open(Compiler *c, int mi, Buf *b) {
+  Buf t = {0};
+  if (emit_super_undef_test(c, mi, &t)) buf_printf(b, "(%s) ? (sp_BoundMethod *)NULL : ", t.p);
+  free(t.p);
+}
 static void emit_super_method_of(Compiler *c, int recv, int tvp, int pmip, Buf *b) {
   emit_super_target(c, pmip, (SuperCapture){ recv, tvp, method_expr_kind(c, recv) == MK_UNBOUND, NULL }, b);
 }
@@ -2141,6 +2159,7 @@ static int emit_held_super_method(Compiler *c, int recv, int boxed, Buf *b) {
     else buf_printf(b, "_t%d->fn", tvp);
     buf_printf(b, " == (sp_int)(uintptr_t)&%s ? ", mc_method(c, &c->scopes[arm[i].fn]));
     SuperCapture sc = { recv, tvp, arm[i].unbound, arm[i].held ? self : NULL };
+    emit_super_undef_open(c, arm[i].fn, b);
     emit_super_target(c, arm[i].parent, sc, b);
     buf_puts(b, " : ");
   }
@@ -2299,12 +2318,16 @@ int emit_op_method_super_method(Compiler *c, const BopCtx *x, Buf *b) {
     int tvp = ++g_tmp;
     emit_held_method_open(c, recv, tvp, "super_method", b);
     if (n == 1 && tests[0] < 0 && tests[1] < 0) {
+      emit_super_undef_open(c, imip, b);
       emit_super_method_of(c, recv, tvp, to[0], b);
       buf_puts(b, "; })");
     }
     else {
       int tr = ++g_tmp;
       buf_printf(b, "sp_BoundMethod *_t%d; ", tr);
+      Buf undef = {0};
+      if (emit_super_undef_test(c, imip, &undef)) buf_printf(b, "if (%s) _t%d = NULL;\nelse ", undef.p, tr);
+      free(undef.p);
       for (int i = 0; i < n; i++) {
         if (i) buf_puts(b, "else ");
         const int *t = &tests[2 * i];
