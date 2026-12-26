@@ -5716,6 +5716,28 @@ int emit_call_method_obj_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
   if (nf > 0 && !on_self && repr_of(c, recv).kind == RK_BOXED) nf = 0;
   if (nf == 0) {
     free(fc); free(fm);
+    /* A class method's self is the class or a subclass. Where the class has no class method of the name and only
+       subclasses define one, a receiving class that is none of them gets CRuby's NameError, naming its singleton
+       class; a subclass that has one takes the capture as before. */
+    const Scope *sc = on_self ? comp_scope_of(c, id) : NULL;
+    const char *sym = method_sym_arg(c, id);
+    int k = sc && sc->is_cmethod && !sc->is_cmethod_copy ? sc->class_id : -1;
+    if (k >= 0 && sym && call_target(c, id, k, sym, CT_CMETHOD, NULL) < 0 && !builtin_object_method_known(sym) &&
+        !is_kernel_module_function(sym) && !kernel_private_method(sym)) {
+      int nd = 0, any = 0, t = ++g_tmp;
+      const int *ds = comp_descendants(c, k, &nd);
+      size_t start = b->len;
+      /* (one that is not handed its receiving class runs on the class alone) */
+      if (cmethod_takes_self_cls(c, sc)) buf_printf(b, "({ sp_Class _t%d = %s; if (!(0", t, cmethod_self_cls(c, (Scope *)sc));
+      else buf_printf(b, "({ sp_Class _t%d = (sp_Class){%d, NULL}; if (!(0", t, k);
+      for (int j = 0; j < nd; j++)
+        if (ds[j] != k && call_target(c, id, ds[j], sym, CT_CMETHOD, NULL) >= 0) { buf_printf(b, " || _t%d.cls_id == %d", t, ds[j]); any = 1; }
+      buf_puts(b, ")) sp_raise_cls(\"NameError\", sp_nomethod_class_msg(");
+      emit_str_literal(b, sym);
+      buf_printf(b, ", sp_box_class(_t%d))); ", t);
+      if (any && emit_call_method_obj_arms_one(c, id, b, nt, name, recv, argc, argv)) { buf_puts(b, "; })"); return 1; }
+      buf_erase(b, start, b->len - start);
+    }
     return emit_call_method_obj_arms_one(c, id, b, nt, name, recv, argc, argv);
   }
   size_t start = b->len;
