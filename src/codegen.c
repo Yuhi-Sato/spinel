@@ -23915,9 +23915,18 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
     if (barm == BSUP_STRUCT_AREF) emit_struct_member_by_key_text(c, sc, rt, k0, b);
     else if (barm == BSUP_STRUCT_ASET) emit_struct_store_by_key_text(c, cid, rt, k0, k1, b);
     else {
-      /* (CRuby's: an object of self's own class, each member == the other's) */
-      int to = ++g_tmp;
+      /* (CRuby's: self, or an object of self's own class, each member == the other's. A pair met again
+         inside its own comparison is equal; only a member that can hold an object leads back to it.) */
+      int to = ++g_tmp, tm = 0;
+      for (int i = 0; i < sc->nmembers && !tm; i++) {
+        TyKind mt = sc->ivar_types[i];
+        if (!ty_is_int_or_float(mt) && mt != TY_BOOL && mt != TY_SYMBOL && mt != TY_STRING) tm = ++g_tmp;
+      }
       buf_printf(b, "({ sp_bool _t%d = %s.tag == SP_TAG_OBJ && %s.v.p && %s.cls_id == %s->cls_id;", to, k0, k0, k0, rt);
+      buf_printf(b, " if (_t%d && %s.v.p != (void *)%s", to, k0, rt);
+      if (tm) buf_printf(b, " && !sp_poly_recur_seen(SP_POLY_RECUR_SUPER_EQ, %s, %s.v.p)", rt, k0);
+      buf_puts(b, ") {");
+      if (tm) buf_printf(b, " int _t%d = sp_poly_recur_push(SP_POLY_RECUR_SUPER_EQ, %s, %s.v.p);", tm, rt, k0);
       for (int i = 0; i < sc->nmembers; i++) {
         char fa[300], fb[300];
         snprintf(fa, sizeof fa, "%s->iv_%s", rt, iv_c(sc->ivars[i] + 1));
@@ -23928,7 +23937,8 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         emit_member_box(c, sc, i, fb, b);
         buf_puts(b, ");");
       }
-      buf_printf(b, " _t%d; })", to);
+      if (tm) buf_printf(b, " sp_poly_recur_pop(_t%d);", tm);
+      buf_printf(b, " } _t%d; })", to);
     }
     buf_puts(b, "; })");
     return;
@@ -29510,15 +29520,6 @@ static int scope_types_unseen(Compiler *c, int si) {
   if (strncmp(sc->name, "__enum_", 7) == 0) return 1;
   return !scope_written(c, &c->scopes[si]);
 }
-static void scan_mark_subtree(const NodeTable *nt, int root, unsigned char *m, int depth) {
-  if (root < 0 || root >= nt->count || depth > 200 || m[root]) return;
-  m[root] = 1;
-  for (int i = 0, _nr = nt_num_refs(nt, root); i < _nr; i++) scan_mark_subtree(nt, nt_ref_at(nt, root, i), m, depth + 1);
-  for (int i = 0, _na = nt_num_arrs(nt, root); i < _na; i++) {
-    int _an = 0; const int *_ids = nt_arr_at(nt, root, i, &_an);
-    for (int j = 0; j < _an; j++) scan_mark_subtree(nt, _ids[j], m, depth + 1);
-  }
-}
 /* ...nor do the arguments of the FFI and native-binding directives, which
    the analysis reads and no code evaluates (`ffi_func :f, [:int], :int`),
    nor compile-time class-body declarations (`attr_reader :a`, `private :m`,
@@ -29573,8 +29574,8 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (nt_int(nt, id, "disp_nomethod", 0) && disp_nomethod_out_of_line(c, id)) {
       int ac = 0; const int *av = call_args(nt, id, &ac);
       if (!m) { m = (unsigned char *)calloc((size_t)nt->count + 1, 1); if (!m) return NULL; }
-      scan_mark_subtree(nt, av[2], m, 0);
-      scan_mark_subtree(nt, av[3], m, 0);
+      nt_subtree_mark(nt, av[2], m);
+      nt_subtree_mark(nt, av[3], m);
     }
     if (nt_ref(nt, id, "receiver") >= 0) continue;
     const char *nm = nt_str(nt, id, "name");
@@ -29585,7 +29586,7 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
        (`def ffi_sink(x) = 0; ffi_sink(puts(:token))`): no directive */
     if (hit && !an_user_method_kinds(c, nm)) {
       if (!m) { m = (unsigned char *)calloc((size_t)nt->count + 1, 1); if (!m) return NULL; }
-      scan_mark_subtree(nt, nt_ref(nt, id, "arguments"), m, 0);
+      nt_subtree_mark(nt, nt_ref(nt, id, "arguments"), m);
       continue;
     }
     /* A pure Ruby class-body declaration skipped by emit_class_body_stmts /
@@ -29644,7 +29645,7 @@ static unsigned char *scan_dsl_arg_nodes(Compiler *c) {
     if (args >= 0 && args < nt->count) m[args] = 1;
     for (int a = 0; a < ac; a++) {
       if (nt_kind(nt, av[a]) == NK_DefNode) continue;
-      scan_mark_subtree(nt, av[a], m, 0);
+      nt_subtree_mark(nt, av[a], m);
     }
   }
   return m;

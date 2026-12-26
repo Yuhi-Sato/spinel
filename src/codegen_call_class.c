@@ -1937,6 +1937,18 @@ static int emit_respond_to_query(Compiler *c, int id, Buf *b, int recv, int argc
             /* a private or protected method, the program's own as much as a
                native one, answers only to a true include_all */
             int nonpublic = has && pr.vis != SP_VIS_PUBLIC;
+            /* (...and one of Object's public names the class defines itself, `def to_s` with a `private :to_s`: the
+               builtin surface below does not answer it for the class's values) */
+            if (nonpublic && uni_hid && !hid && pk == PR_PRESENT && pr.table && !c->classes[k].is_singleton_of &&
+                (c->classes[k].instantiated || c->classes[k].is_builtin_const) && nhide < (int)(sizeof hide / sizeof hide[0])) {
+              /* (only where the record has the class's word in force at the call: a later `private :to_s`
+                 leaves the value's public method answering) */
+              int framed = elab_plan_enter(c, id);
+              LoadPoint lp = elab_point_of(c, id);
+              int vat = elab_method_vis_at(c, k, qm, 0, lp);
+              if (framed) elab_plan_leave(c);
+              if (vat > SP_VIS_PUBLIC) hide[nhide++] = k;
+            }
             /* an exception class with no method of its own for the name
                answers through a builtin reopening its runtime class is under */
             if (!has && (!xn || (!class_is_exc_subclass(c, k) && !class_is_exc_reopen(c, k)))) continue;
@@ -3325,10 +3337,15 @@ int emit_attr_writer_splat_store(Compiler *c, int id, const HolderRef *h, int ow
   TyKind slot = h->r.as_ty;
   int tval = ++g_tmp, ta = ++g_tmp;
   emit_gc_root_tmp(c, ty_object(rc), receiver, b);
-  buf_printf(b, " sp_RbVal _t%d = ({ sp_PolyArray *_t%d = sp_poly_to_poly_array(", tval, ta);
-  emit_boxed(c, ex, b);
-  buf_printf(b, "); sp_arity_check(_t%d->len, 1, 1, NULL); _t%d->data[0]; }); SP_GC_ROOT_RBVAL(_t%d); ",
-             ta, ta, tval);
+  Buf exb = {0}, spre = {0}, *svp = cg_pre_capture(&spre);
+  emit_boxed(c, ex, &exb);
+  cg_pre_restore(svp);
+  buf_puts(b, " ");
+  buf_drain_to(&spre, b);
+  buf_printf(b, "sp_RbVal _t%d = ({ sp_PolyArray *_t%d = sp_poly_to_poly_array(%s); "
+                "sp_arity_check(_t%d->len, 1, 1, NULL); _t%d->data[0]; }); SP_GC_ROOT_RBVAL(_t%d); ",
+             tval, ta, exb.p ? exb.p : "sp_box_nil()", ta, ta, tval);
+  free(exb.p);
   emit_frozen_obj_guard(c, rc, self, b);
   char mark_buf[300];
   const char *mark = ivar_set_mark(c, owner, field, self, "->", mark_buf, sizeof mark_buf);

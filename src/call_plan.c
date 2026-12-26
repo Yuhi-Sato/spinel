@@ -2007,13 +2007,10 @@ static void order_touch(struct ExcOrder *o, const char *name, int body, int plai
   o->touch[o->ntouch] = (OrderTouch){ body, plain, sp_strint_get(&o->names, name, -1) };
   sp_strint_put_ref(&o->names, name, o->ntouch++, 64);
 }
-static const char *order_literal(const NodeTable *nt, int v) {
-  return nt_kind(nt, v) == NK_SymbolNode ? nt_str(nt, v, "value") : nt_kind(nt, v) == NK_StringNode ? nt_str(nt, v, "content") : NULL;
-}
 static void order_walk(NodeTable *nt, struct ExcOrder *o, int id, int body, int plain, int once);
 /* The names a declaration of a class body lists: a literal, a def or an Array of them */
 static void order_names(NodeTable *nt, struct ExcOrder *o, int v, int body, int plain, int once, int writer) {
-  const char *s = order_literal(nt, v);
+  const char *s = an_literal_name(nt, v);
   if (s) {
     order_touch(o, s, body, plain);
     if (writer) { char w[300]; snprintf(w, sizeof w, "%s=", s); order_touch(o, w, body, plain); }
@@ -2050,12 +2047,12 @@ static int order_call(NodeTable *nt, struct ExcOrder *o, int id, int body, int p
   /* (a name asked about, called or printed is not touched) */
   int skip = nm[0] && nm[strlen(nm) - 1] == '?' ? an : is_send_family(nm) || sp_streq(nm, "method") ? 1
            : rv < 0 && (sp_streq(nm, "p") || sp_streq(nm, "puts") || sp_streq(nm, "raise")) ? an : 0;
-  if (is_send_family(nm) && an && (!order_literal(nt, av[0]) || an > 1)) skip = 0;
+  if (is_send_family(nm) && an && (!an_literal_name(nt, av[0]) || an > 1)) skip = 0;
   if (is_send_family(nm) && an > 1)
-    for (int i = 1; i < an; i++) if (!order_literal(nt, av[i])) order_touch(o, "", -1, 0);
+    for (int i = 1; i < an; i++) if (!an_literal_name(nt, av[i])) order_touch(o, "", -1, 0);
   if (!skip) return 0;
   for (int i = 0; i < an; i++)
-    if (i >= skip || !order_literal(nt, av[i])) order_walk(nt, o, av[i], -1, 0, once);
+    if (i >= skip || !an_literal_name(nt, av[i])) order_walk(nt, o, av[i], -1, 0, once);
   if (rv >= 0) order_walk(nt, o, rv, -1, 0, once);
   if (nt_ref(nt, id, "block") >= 0) order_walk(nt, o, nt_ref(nt, id, "block"), -1, 0, once);
   return 1;
@@ -2097,7 +2094,7 @@ static void order_walk(NodeTable *nt, struct ExcOrder *o, int id, int body, int 
     body = -1;
   }
   else if (k == NK_SymbolNode || k == NK_StringNode) {
-    const char *s = order_literal(nt, id);
+    const char *s = an_literal_name(nt, id);
     if (s && !o->quiet) order_touch(o, s, -1, 0);
     return;
   }
@@ -11627,6 +11624,24 @@ static int inherited_visibility_word(Compiler *c, int id, int cid, const char *n
   return vis;
 }
 
+/* The visibility of an Enumerable or Comparable name (or a Struct's) that class cid answers with no def of its own,
+   where the record places call id: public where it proves no version of the name before the call, else the
+   class's word there. -1 where the record cannot place the call or tell the word (a call in a method body, a word
+   under an `if`): the caller keeps the old answer. */
+static int mixin_name_vis(Compiler *c, int id, int cid, const char *qm) {
+  if (id < 0) return -1;
+  int framed = elab_plan_enter(c, id);
+  LoadPoint p = elab_point_of(c, id);
+  int vis = -1;
+  if (p.region >= 0) {
+    if (elab_no_version_before(c, cid, qm, 0, p)) vis = SP_VIS_PUBLIC;
+    else if (elab_history_vis_word(c, cid, 0, qm) || cplan_method_vis(c, id, cid, qm, 0, NULL) != SP_VIS_PUBLIC)
+      vis = elab_method_vis_at(c, cid, qm, 0, p);
+  }
+  if (framed) elab_plan_leave(c);
+  return vis;
+}
+
 /* Preserve private versus protected through lookup. Only respond_to?
    collapses both to a single include_all answer. -1 means absent. */
 static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
@@ -11639,7 +11654,12 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
     if (at >= 0) return vis;
     return call_target(c, -1, cid, qm, CT_METHODS, NULL) >= 0 ? vis : SP_VIS_PRIVATE;
   }
-  for (int u = 0; respond_universal[u]; u++) if (sp_streq(qm, respond_universal[u])) return SP_VIS_PUBLIC;
+  /* Object's public names answer public, unless the class's chain has its own def of the name (`def to_s` with a
+     `private :to_s`): that def's entry answers below, and Object's own one where the record has it not live yet */
+  int uni = 0;
+  for (int u = 0; !uni && respond_universal[u]; u++) uni = sp_streq(qm, respond_universal[u]);
+  /* (a singleton class keeps it: a #dup of its object has the parent's class, and the slot keeps the static id) */
+  if (uni && (c->classes[cid].is_singleton_of || call_target(c, -1, cid, qm, CT_METHODS, NULL) < 0)) return SP_VIS_PUBLIC;
   CplanPresence pr;
   /* (where the record proves none of the program's live at the call, the builtin tiers below answer) */
   PresenceKind pk = presence_at(c, id, cid, CT_REACH, qm, &pr);
@@ -11652,6 +11672,7 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
   int found = pk != PR_ABSENT && pr.table;
   /* (Object's own entry, reached through the chain, is a guard class's method: no program object's) */
   if (found && root_guard_hides(c, cid, qm)) found = 0;
+  if (!found && uni) return SP_VIS_PUBLIC;
   /* an Array (Hash) subclass instance answers Array's (Hash's) names (#7449) */
   if (!found && comp_ty_ary_root(c, ty_object(cid)) >= 0 && comp_arysub_builtin_name(c, -1, cid, qm)) return SP_VIS_PUBLIC;
   /* Both a native class and its subclasses answer the public bindings.
@@ -11661,13 +11682,20 @@ static int obj_response_vis(Compiler *c, int cid, const char *qm, int id) {
     return pr.vis;
   /* the names the class answers without a method-table entry: an
      Enumerable includer's, a Comparable's, a Struct's or a Data's
-     core names (#2663) */
-  if (!found && pr.implied) return SP_VIS_PUBLIC;
-  /* ...and an includer's Enumerable or Comparable names whether or not it
-     has the `each` or `<=>` they would call: the module's methods are in
-     the class's ancestry all the same (a call of one raises for the
-     missing each or <=>) */
-  if (!found && cid >= 0 && cplan_mixin_name(c, cid, qm)) return SP_VIS_PUBLIC;
+     core names (#2663), and an includer's Enumerable or Comparable names
+     whether or not it has the `each` or `<=>` they would call: the
+     module's methods are in the class's ancestry all the same (a call of
+     one raises for the missing each or <=>). Each answers by the class's
+     visibility word where the call runs (`private :map`, and a later
+     reopening's `public :map`). */
+  if (!found && pr.implied) {
+    int mv = mixin_name_vis(c, id, cid, qm);
+    return mv >= 0 ? mv : SP_VIS_PUBLIC;
+  }
+  if (!found && cid >= 0 && cplan_mixin_name(c, cid, qm)) {
+    int mv = mixin_name_vis(c, id, cid, qm);
+    return mv >= 0 ? mv : SP_VIS_PUBLIC;
+  }
   /* a class-gated accessor of the builtin exception the class descends from (K-055) */
   /* (a `private :key` the class declares on it is the class's own visibility word) */
   if (!found && exc_subclass_inherits_gated_acc(c, cid, qm)) return pr.vis;
@@ -17987,12 +18015,6 @@ static void capt_add(Compiler *c, const char *name) {
   }
   c->capt_names[c->ncapt++] = name;
 }
-/* A Symbol's or String's text, or NULL */
-static const char *capt_literal(const NodeTable *nt, int n) {
-  if (n < 0) return NULL;
-  return nt_kind(nt, n) == NK_SymbolNode ? nt_str(nt, n, "value")
-         : nt_kind(nt, n) == NK_StringNode ? nt_str(nt, n, "content") : NULL;
-}
 static int capt_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 /* A receiverless capture in the instance_eval of a value that is no object of the program's: its self's
    class is not the one the raise would name */
@@ -18019,11 +18041,11 @@ static void capt_collect(Compiler *c) {
     if (!ext_def_in_builtins(nt, s) && x >= 0 && nt_kind(nt, x) != NK_SelfNode) c->capt_state = 2;
   }
   NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
-    if (!ext_def_in_builtins(nt, a)) capt_add(c, capt_literal(nt, nt_ref(nt, a, "new_name")));
+    if (!ext_def_in_builtins(nt, a)) capt_add(c, an_literal_name(nt, nt_ref(nt, a, "new_name")));
   }
   NT_FOREACH_KIND(nt, NK_UndefNode, u) {
     int un = 0; const int *uv = nt_arr(nt, u, "names", &un);
-    if (!ext_def_in_builtins(nt, u)) for (int k = 0; k < un; k++) capt_add(c, capt_literal(nt, uv[k]));
+    if (!ext_def_in_builtins(nt, u)) for (int k = 0; k < un; k++) capt_add(c, an_literal_name(nt, uv[k]));
   }
   NT_FOREACH_KIND(nt, NK_CallNode, q) {
     const char *qn = nt_str(nt, q, "name");
@@ -18031,7 +18053,7 @@ static void capt_collect(Compiler *c) {
     int an = 0; const int *av = nt_call_args(nt, q, &an);
     int k = 0;
     if ((sp_streq(qn, "send") || sp_streq(qn, "__send__") || sp_streq(qn, "public_send")) && an > 0 &&
-        capt_literal(nt, av[0])) { qn = capt_literal(nt, av[0]); k = 1; }
+        an_literal_name(nt, av[0])) { qn = an_literal_name(nt, av[0]); k = 1; }
     if (sp_streq(qn, "extend") || sp_streq(qn, "singleton_class") || sp_streq(qn, "define_singleton_method")) c->capt_state = 2;
     if (sp_streq(qn, "instance_eval") || sp_streq(qn, "instance_exec")) {
       int r = nt_ref(nt, q, "receiver"), b = nt_ref(nt, q, "block");
@@ -18040,10 +18062,10 @@ static void capt_collect(Compiler *c) {
     int attr = sp_streq(qn, "attr_reader") || sp_streq(qn, "attr_writer") || sp_streq(qn, "attr_accessor") ||
                sp_streq(qn, "attr");
     if (attr) {
-      for (; k < an; k++) capt_add(c, capt_literal(nt, av[k]));
+      for (; k < an; k++) capt_add(c, an_literal_name(nt, av[k]));
     }
     else if (sp_streq(qn, "define_method") || sp_streq(qn, "alias_method")) {
-      const char *m = k < an ? capt_literal(nt, av[k]) : NULL;
+      const char *m = k < an ? an_literal_name(nt, av[k]) : NULL;
       if (m) capt_add(c, m);
       else c->capt_state = 2;
     }
@@ -18842,7 +18864,10 @@ static int md_class_answer(Compiler *c, int id, int ci, const char *qm, int inhe
     *bits = found ? core_bit_of_vis(cplan_program_method_vis(c, id, ci, qm, inherit))
                   : inherit ? 4 : cplan_builtin_method_vis(c, id, ci, NULL, qm, 0, 1);
     if (*bits < 0) *bits = 0;
-  } else if (!pr.table && inherit && cplan_mixin_name(c, ci, qm)) *bits = 1;
+  } else if (!pr.table && inherit && cplan_mixin_name(c, ci, qm)) {
+    int mv = mixin_name_vis(c, id, ci, qm);
+    *bits = mv >= 0 ? core_bit_of_vis(mv) : 1;
+  }
   else if (!pr.table && c->classes[ci].is_native_class && comp_native_method_find(c, ci, qm, 0, 0) >= 0) {
     *bits = refl_explicit_vis(&c->classes[ci], qm);
     if (!*bits) *bits = 1;
@@ -38209,6 +38234,28 @@ static int rto_subtree_answer(Compiler *c, int cid, const char *qm,
   return -1;
 }
 
+/* Does class cid, or a class a slot typed as cid may hold, have a def of qm in its chain? */
+static int rto_subtree_defines(Compiler *c, int cid, const char *qm) {
+  if (cid < 0) return 0;
+  for (int k = 0; k < c->nclasses; k++)
+    if ((k == cid || cplan_slot_may_hold(c, k, cid)) && !c->classes[k].is_singleton_of &&
+        call_target(c, -1, k, qm, CT_METHODS, NULL) >= 0) return 1;
+  return 0;
+}
+
+/* ...and does one of those defs, private or protected, sit where the record cannot place call id against it (a
+   block that runs later, `[o].lazy.map { |v| v.respond_to?(:to_s) }`)? Then Object's public method may still answer. */
+static int rto_subtree_def_unplaced(Compiler *c, int id, int cid, const char *qm) {
+  if (cid < 0 || id < 0) return 0;
+  for (int k = 0; k < c->nclasses; k++) {
+    if (!(k == cid || cplan_slot_may_hold(c, k, cid)) || c->classes[k].is_singleton_of ||
+        call_target(c, -1, k, qm, CT_METHODS, NULL) < 0) continue;
+    CplanPresence pr;
+    if (presence_at(c, id, k, CT_REACH, qm, &pr) == PR_TABLE && pr.vis != SP_VIS_PUBLIC) return 1;
+  }
+  return 0;
+}
+
 /* Could some class answer respond_to?(qm, true) for one of Object's private
    methods other than true? A BasicObject one has none of them, a class that
    undefines qm lacks it, and one with its own respond_to? (instance or
@@ -38377,7 +38424,12 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
     for (int u = 0; !in_uni && uni[u]; u++) in_uni = sp_streq(qm, uni[u]);
     for (int k = 0; in_uni && k < c->nclasses; k++) {
       int kat = -1;
-      if (!c->classes[k].instantiated || call_target(c, -1, k, qm, CT_METHODS, NULL) >= 0) continue;
+      if (!c->classes[k].instantiated) continue;
+      /* (...or defines itself and makes private or protected, `def to_s` with a `private :to_s`) */
+      if (call_target(c, -1, k, qm, CT_METHODS, NULL) >= 0) {
+        if (cplan_obj_responds(c, k, qm, id) != 2) return rto;
+        continue;
+      }
       if (cplan_undefined(c, k, 0, qm) || (cplan_method_vis(c, -1, k, qm, 0, &kat) != SP_VIS_PUBLIC && kat >= 0)) return rto;
     }
   }
@@ -38423,7 +38475,18 @@ CplanRespondTo cplan_respond_to_static(Compiler *c, int id, int recv, TyKind rt,
       }
     }
   }
-  for (int u = 0; !resolved && uni[u]; u++) if (sp_streq(qm, uni[u])) { yes = resolved = 1; break; }
+  /* (not where the receiver's class, or a class the slot may hold, defines the name itself: the object branch
+     below reads that def's visibility) */
+  int own_uni = !resolved && recv >= 0 && ty_is_object(rt) && rto_subtree_defines(c, ty_object_class(rt), qm);
+  if (!resolved && recv < 0) {
+    Scope *us = comp_scope_of(c, id);
+    own_uni = us && us->class_id >= 0 && !us->is_cmethod && rto_subtree_defines(c, us->class_id, qm);
+  }
+  int qm_uni = 0;
+  for (int u = 0; !qm_uni && uni[u]; u++) qm_uni = sp_streq(qm, uni[u]);
+  if (own_uni && qm_uni && rto_subtree_def_unplaced(c, id, recv >= 0 ? ty_object_class(rt) : comp_scope_of(c, id)->class_id, qm))
+    return rto;
+  for (int u = 0; !resolved && !own_uni && uni[u]; u++) if (sp_streq(qm, uni[u])) { yes = resolved = 1; break; }
   if (!resolved && recv >= 0 && comp_ty_ary_root(c, rt) >= 0 &&
       comp_arysub_builtin_name(c, -1, ty_object_class(rt), qm) &&
       !(cplan_undefined(c, ty_object_class(rt), 0, qm) && (id < 0 || cplan_undef_at(c, id, ty_object_class(rt), qm) != 0)))
