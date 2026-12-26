@@ -12093,6 +12093,7 @@ typedef struct {
   const char *alias_nm;
   const char *sub_bcls;
   const char *owner_name;
+  const char *root_owner;   /* the root class or module whose program def a boxed wrapper reaches (bam_root_owner) */
   const char *bclasses;
   const char *priv_owner;
   const char *priv_cls;
@@ -12273,6 +12274,22 @@ static int bam_reuse_enclosing_wrapper(Compiler *c, int id, const BamPlan *p) {
   return 0;
 }
 
+/* The class or module of the program's def of sym the root lookup from builtin class cls meets at call (Object's for a
+   top-level def), or NULL where it meets none */
+static const char *bam_root_owner(Compiler *c, int call, const char *cls, const char *sym) {
+  int mi = cplan_root_method(c, call, cls, sym, NULL);
+  if (mi < 0) return NULL;
+  /* (the body the def is written in: Kernel's for a `module Kernel` reopening's, which Object's lookup takes) */
+  int dn = c->scopes[mi].def_node, k = dn >= 0 && dn < c->node_cap ? c->node_cbody[dn] : -1;
+  if (k < 0) k = c->scopes[mi].class_id;
+  return k >= 0 && k < c->nclasses && c->classes[k].name ? c->classes[k].name : "Object";
+}
+/* Does any class or module of the program define a class method named sym? */
+static int bam_cmethod_named(Compiler *c, const char *sym) {
+  for (int s = 0; s < c->nscopes; s++)
+    if (c->scopes[s].is_cmethod && c->scopes[s].name && sp_streq(c->scopes[s].name, sym)) return 1;
+  return 0;
+}
 /* Resolve a user-object receiver (`ty_is_object(p->rt)`): attr/struct accessors,
    builtin subclass methods, Object builtins (and aliases), and native package bindings.
    Returns 1 if a wrapper should be synthesized, 0 if handled elsewhere. */
@@ -12313,7 +12330,13 @@ static int bam_resolve_object_recv(Compiler *c, int id, const char *bsm, BamPlan
     int nk = comp_native_answer_class(c, ocid, p->sym);
     if (nk >= 0 && bam_native_arity(c, nk, p->sym, NULL)) p->native_ci = nk;
   }
-  if (!obj_accessor && !p->sub_bcls && p->native_ci < 0) return 0;
+  if (!obj_accessor && !p->sub_bcls && p->native_ci < 0) {
+    /* (an object's Method of a method only the program's Object reopening gives, `class Object; def mark`, which the
+       class's chain lookup leaves out: the boxed receiver's wrapper, whose call reaches it) */
+    if (p->imcap || ocid < 0 || is_builtin_reopen(c->classes[ocid].name) || call_target(c, id, ocid, p->sym, CT_CAPTURE, NULL) >= 0 ||
+        !(p->root_owner = bam_root_owner(c, id, "Object", p->sym))) return 0;
+    p->rt = TY_POLY;
+  }
   if (obj_accessor) {
     CplanAccessor acc;
     cplan_accessor_met(c, id, ocid, p->sym, &acc);
@@ -12477,6 +12500,7 @@ static int bam_resolve_builtin_meta(Compiler *c, int id, int recv, const char *b
   p->num_only = bcls && !builtin_method_known(bcls, sym) && builtin_numeric_owns(bcls, sym);
   if (p->native_ci < 0)
     p->owner_name = bsm ? bsm : rt == TY_BOOL ? builtin_bool_method_owner(bool_cls, sym) : builtin_method_owner(bcls, sym);
+  if (!p->owner_name && p->root_owner) p->owner_name = p->root_owner;
   if (p->native_ci < 0 && !bsm && p->sub_bcls && ty_is_object(rt) && !builtin_method_known(bcls, sym)) {
     const char *so = builtin_super_owner(bcls, sym, 0);
     if (so && (sp_streq(so, "Data") || sp_streq(so, "Struct"))) p->owner_name = so;
@@ -12839,7 +12863,13 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (bam_reuse_enclosing_wrapper(c, id, &p)) { changed = 1; continue; }
     if (ty_is_object(p.rt)) {
       if (!bam_resolve_object_recv(c, id, bsm, &p)) continue;
-    } else if ((ty_is_nil_void_or_unknown(p.rt) && p.rt != TY_NIL) ||
+    }
+    /* (a class value's Method of a method the program gives every object, `class Object; def mark`, where no class
+       of the program has a class method of the name: the boxed receiver's wrapper, whose call on the class value
+       reaches the object's method) */
+    else if (p.rt == TY_CLASS && !imcap && !bam_cmethod_named(c, p.sym) && (p.root_owner = bam_root_owner(c, id, "Class", p.sym)))
+      p.rt = TY_POLY;
+    else if ((ty_is_nil_void_or_unknown(p.rt) && p.rt != TY_NIL) ||
                p.rt == TY_CLASS || p.rt == TY_METHOD || (p.rt == TY_PROC && !is_proc_invoke(p.sym)) || p.rt == TY_ENV) {
       continue;
     }

@@ -3399,7 +3399,8 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
   if (ty_is_object(mrt2) && mr2.kind != RK_VOBJ) {
     int trv = ++g_tmp;
     emit_receiver_open(c, recv, trv, b);
-    buf_printf(b, "(sp_%s *)_t%d->self; })",
+    /* (read as the Method holds it: a boxed receiver's wrapper keeps it in its holder, sp_bm_receiver) */
+    buf_printf(b, "(sp_%s *)sp_bm_receiver(_t%d).v.p; })",
                c->classes[ty_object_class(mrt2)].c_name, trv);
     return 1;
   }
