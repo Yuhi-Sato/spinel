@@ -35228,6 +35228,8 @@ static void emit_program_constructors(Compiler *c, Buf *body) {
    without charging the program a refusal. For --defer-refusals, keep the
    diagnostics but count only refusals not handled in place by a statement. */
 static void emit_method_unit(Compiler *c, int s, int loop_callee, Buf *body) {
+  /* (a method whose body the analysis left parked was reached by none: an_reach_park) */
+  if (an_reach_skips(c, s)) an_reach_skip_stop(c, s);
   int first = g_diag.n, deferred = g_unsup.stmt_deferrals;
   int orphan = scope_is_orphan_method(c, s);
   size_t start = body->len;

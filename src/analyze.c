@@ -60555,6 +60555,201 @@ static int an_pass_enter(Compiler *c, const char *name, AnPassFrame *f) {
   infer_memo_boundary();
   return 1;
 }
+/* ---- The methods the fixpoint's rounds infer: those a run may reach ----
+   (SPINEL_REACH_SKIP=0 infers them all.) A package method compute_reachable leaves unreached before the rounds cannot run, and its types feed nothing a reached one
+   reads: its body is parked (its nodes hidden from their kinds, nt_node_park) while the rounds run, and taken back in
+   from the round after one that reaches it, so every pass leaves it out until then. The rounds' own rewrites reach
+   more than the census saw (`__send__(:m)` becomes a call of m): a reached method's send or Method maker of a literal
+   name reaches the methods of the name, and a method reached so reaches those its calls name. The set only grows;
+   a body still parked when the rounds end stays parked (an_reach_settle). */
+static int g_reach_skip = -1;
+typedef struct { int *id; unsigned char *k, *f; int n, cap; } AnParked;
+static AnParked *g_park;
+static unsigned char *g_reach_live;
+static int g_park_n, g_park_left;   /* (g_park_left: the bodies parked now) */
+static const Compiler *g_reach_c;
+int an_reach_skip_on(void) {
+  if (g_reach_skip < 0) { const char *e = getenv("SPINEL_REACH_SKIP"); g_reach_skip = !(e && e[0] == '0'); }
+  return g_reach_skip;
+}
+/* A method the analysis left out is needed after all: a mistake of ours, which no program should answer from */
+void an_reach_skip_stop(const Compiler *c, int s) {
+  fprintf(stderr, "spinel: internal error: the package method '%s' was left out of the analysis as unreached, but is "
+          "reached. Compiling with SPINEL_REACH_SKIP=0 in the environment works around it; please report it.\n",
+          c->scopes[s].name);
+  exit(1);
+}
+/* Is scope s's body parked (an_reach_park)? */
+int an_reach_skips(const Compiler *c, int s) {
+  return g_reach_skip == 1 && g_reach_c == c && s >= 0 && s < g_park_n && g_park[s].n > 0;
+}
+static void an_park_tree(NodeTable *nt, AnParked *p, int id) {
+  if (id < 0 || id >= nt->count || nt_kind(nt, id) == NK_NilNode) return;
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) an_park_tree(nt, p, nt_ref_at(nt, id, i));
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int m = 0;
+    const int *v = nt_arr_at(nt, id, i, &m);
+    for (int j = 0; j < m; j++) an_park_tree(nt, p, v[j]);
+  }
+  SP_VEC_ENSURE(p->id, p->cap, p->n + 1, 64);
+  p->k = sp_xrealloc(p->k, (size_t)p->cap); p->f = sp_xrealloc(p->f, (size_t)p->cap);
+  p->id[p->n] = id;
+  nt_node_park(nt, id, &p->k[p->n], &p->f[p->n]);
+  p->n++;
+}
+static void an_unpark(Compiler *c, int s) {
+  AnParked *p = &g_park[s];
+  for (int i = p->n - 1; i >= 0; i--) nt_node_unpark((NodeTable *)c->nt, p->id[i], p->k[i], p->f[i]);
+  free(p->id); free(p->k); free(p->f);
+  memset(p, 0, sizeof *p);
+  g_park_left--;
+  comp_touch_scope(s);
+}
+/* Is def d a bundled package's: in the file a require found among them, or in one beside or below it that the
+   package require_relatives? Only those are parked: a program that loads none is analyzed as it was, and what the
+   methods of the program, of a `-I` root and of the builtins/ prelude refuse or warn of stays. */
+static int an_reach_package_def(const NodeTable *nt, int d) {
+  if (nt_int(nt, d, "node_bi", 0)) return 0;
+  int fid = (int)nt_int(nt, d, "node_file", -1), tier = nt_file_tier(nt, fid);
+  if (tier != SP_LIB_NONE) return tier == SP_LIB_PACKAGE;
+  const char *path = nt_file_path(nt, fid), *in;
+  for (int p = 0; path && (in = nt_file_path(nt, p)); p++) {
+    if (nt_file_tier(nt, p) != SP_LIB_PACKAGE) continue;
+    /* (the last "packages/" that names the package's own directory: the root above may have one of the name) */
+    const char *cut = NULL;
+    for (const char *q = in; (q = strstr(q, "packages/")); q += 9) cut = q;
+    const char *end = cut ? strchr(cut + 9, '/') : NULL;
+    if (end && strncmp(path, in, (size_t)(end - in + 1)) == 0) return 1;
+  }
+  return 0;
+}
+/* Park the body of each method compute_reachable has not reached: ahead of the rounds */
+void an_reach_park(Compiler *c) {
+  if (!an_reach_skip_on()) return;
+  for (int s = 0; g_park && s < g_park_n; s++) { free(g_park[s].id); free(g_park[s].k); free(g_park[s].f); }
+  free(g_park); free(g_reach_live);   /* (an earlier compile's) */
+  g_reach_c = c; g_park_n = c->nscopes;
+  g_park = sp_xcalloc((size_t)(g_park_n + 1), sizeof *g_park);
+  g_reach_live = sp_xcalloc((size_t)(g_park_n + 1), 1);
+  g_park_left = 0;
+  for (int s = 0; s < g_park_n; s++) {
+    const Scope *sc = &c->scopes[s];
+    /* (`__`: a helper the analysis makes, whose calls the census does not see; and a name builtin code may call:
+       to_s, <=>, each, ...) */
+    g_reach_live[s] = sc->reachable || !sc->name || sc->def_node < 0 || !strncmp(sc->name, "__", 2) ||
+                      pum_name_is_implicit_callback(sc->name);
+    if (g_reach_live[s] || nt_kind(c->nt, sc->def_node) != NK_DefNode || sc->body < 0 || 
+        !an_reach_package_def(c->nt, sc->def_node)) {
+      g_reach_live[s] = 1;
+      continue;
+    }
+    an_park_tree((NodeTable *)c->nt, &g_park[s], sc->body);
+    g_park_left += g_park[s].n > 0;
+  }
+}
+/* The rounds and the late reachability done: a parked body stays parked, for no run reaches it and the C has no
+   method of it (emit_method_unit stops where one is asked for). One the last reachability reaches was missed by
+   an_reach_live_update and has no types: the compiler stops rather than answer from an untyped body. */
+void an_reach_settle(Compiler *c) {
+  if (g_reach_c != c || !g_park) return;
+  for (int s = 0; s < g_park_n; s++)
+    if (g_park[s].n && c->scopes[s].reachable) {
+      an_reach_skip_stop(c, s);
+    }
+}
+/* The names a reached method reaches beyond compute_reachable's census: its literal sends' and Method makers' (all
+   its calls' for one only these reached, `follow_all`) */
+static void an_reach_names(Compiler *c, const int *head, const int *next, int s, int follow_all, ANameHash *names,
+                           int *computed) {
+  const NodeTable *nt = c->nt;
+  for (int id = head[s]; id >= 0; id = next[id]) {
+    if (nt_kind(nt, id) != NK_CallNode) {   /* (what the syntax calls: `h ^= x`, a `for`'s each, an interpolation's to_s) */
+      NtImplied rows[8];
+      int nr = nt_implied_calls(nt, id, rows, 8);
+      for (int i = 0; i < nr && i < 8; i++) if (rows[i].name && !anh_has(names, rows[i].name)) anh_add(names, rows[i].name);
+      continue;
+    }
+    const char *nm = nt_str(nt, id, "name"), *to = NULL;
+    if (!nm) continue;
+    /* (respond_to? runs no method of the name, only respond_to_missing?, which its name reaches; a call of
+       these names with no argument is a method of the name, as `req.method` is) */
+    int ac = 0;
+    nt_call_args(nt, id, &ac);
+    if (is_respond_to_name(nm) && !anh_has(names, "respond_to_missing?")) anh_add(names, "respond_to_missing?");
+    int sends = ac > 0 && is_send_family(nm), makes = ac > 0 && is_method_object_maker(nm);
+    if (sends) to = call_sent_name(nt, id, NULL);
+    else if (makes) to = method_sym_arg(c, id);
+    if ((sends || makes) && !to) {   /* (a name the run time gives: any method may be the one) */
+      *computed = 1;
+    }
+    if (to && !anh_has(names, to)) anh_add(names, to);
+    if (follow_all && !anh_has(names, nm)) anh_add(names, nm);
+  }
+}
+/* (the calls under node id into scope s's list: a body just taken back. next is -2 at one in no list yet: a tree may
+   hold a node twice) */
+static void an_calls_of(const NodeTable *nt, int id, int s, int *head, int *next) {
+  if (id < 0 || id >= nt->count) return;
+  for (int i = 0, nr = nt_num_refs(nt, id); i < nr; i++) an_calls_of(nt, nt_ref_at(nt, id, i), s, head, next);
+  for (int i = 0, na = nt_num_arrs(nt, id); i < na; i++) {
+    int m = 0;
+    const int *v = nt_arr_at(nt, id, i, &m);
+    for (int j = 0; j < m; j++) an_calls_of(nt, v[j], s, head, next);
+  }
+  if (next[id] == -2 && (nt_kind(nt, id) == NK_CallNode || nt_implied_possible(nt, id))) { next[id] = head[s]; head[s] = id; }
+}
+/* (the aliases a name reaches: `alias new old` and alias_method of two literal names, new -> old, and old -> new,
+   for the reachability takes a reached method's alias names as called: compute_reachable's called_names) */
+static void an_reach_aliases(Compiler *c, ANameHash *names, int *grew) {
+  const NodeTable *nt = c->nt;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, id) {
+    const char *nn = vis_arg_name(nt, nt_ref(nt, id, "new_name")), *on = vis_arg_name(nt, nt_ref(nt, id, "old_name"));
+    if (nn && on && anh_has(names, nn) && !anh_has(names, on)) { anh_add(names, on); *grew = 1; }
+    if (nn && on && anh_has(names, on) && !anh_has(names, nn)) { anh_add(names, nn); *grew = 1; }
+  }
+  for (int id = an_calls_named_first(c, "alias_method"); id >= 0; id = an_calls_named_next(id)) {
+    int ac = 0;
+    const int *av = nt_call_args(nt, id, &ac);
+    const char *nn = ac == 2 ? vis_arg_name(nt, av[0]) : NULL, *on = ac == 2 ? vis_arg_name(nt, av[1]) : NULL;
+    if (nn && on && anh_has(names, nn) && !anh_has(names, on)) { anh_add(names, on); *grew = 1; }
+    if (nn && on && anh_has(names, on) && !anh_has(names, nn)) { anh_add(names, nn); *grew = 1; }
+  }
+}
+void an_reach_live_update(Compiler *c) {
+  if (!an_reach_skip_on() || g_reach_c != c || !g_park || !g_park_left) return;
+  const NodeTable *nt = c->nt;
+  int n = nt->count, ns = c->nscopes;
+  int *head = sp_xmalloc(sizeof(int) * (size_t)(ns + 1)), *next = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+  for (int s = 0; s < ns; s++) head[s] = -1;
+  for (int id = n - 1; id >= 0; id--) {
+    int s = id < c->node_cap && c->nscope ? c->nscope[id] : -1;
+    next[id] = -2;
+    if (s < 0 || s >= ns || (nt_kind(nt, id) != NK_CallNode && !nt_implied_possible(nt, id))) continue;
+    next[id] = head[s]; head[s] = id;
+  }
+  /* (a reached one: by the census, a scope made since the parking, the flags passes set as they go, or as here) */
+  unsigned char *seen = sp_xcalloc((size_t)(ns + 1), 1);
+  int *queue = sp_xmalloc(sizeof(int) * (size_t)(ns + 1)), qh = 0, qt = 0;
+  for (int s = 0; s < ns; s++)
+    if (s >= g_park_n || g_reach_live[s] || c->scopes[s].reachable) { seen[s] = 1; queue[qt++] = s; }
+  ANameHash names = {0};
+  int computed = 0;
+  while (qh < qt && !computed) {
+    while (qh < qt) { int s = queue[qh++]; an_reach_names(c, head, next, s, 1, &names, &computed); }
+    for (int grew = 1; grew; ) { grew = 0; an_reach_aliases(c, &names, &grew); }
+    for (int t = 0; t < g_park_n; t++)
+      if (!seen[t] && c->scopes[t].name && anh_has(&names, c->scopes[t].name)) {
+        seen[t] = 1; queue[qt++] = t;
+        g_reach_live[t] = 1;
+        if (g_park[t].n) { an_unpark(c, t); an_calls_of(nt, c->scopes[t].body, t, head, next); }
+      }
+  }
+  for (int s = 0; s < g_park_n; s++)
+    if ((seen[s] || computed) && g_park[s].n) { g_reach_live[s] = 1; an_unpark(c, s); }
+  anh_free(&names);
+  free(queue); free(seen); free(head); free(next);
+}
+
 static int an_pass_leave(Compiler *c, const char *name, AnPassFrame *f, int ran, int r) {
   if (ran) infer_memo_boundary();
   if (an_shadow_on()) an_shadow_end(c, f->shadow_slot, r);
@@ -60890,6 +61085,7 @@ static void an_fixpoint_pf_rounds(Compiler *c, int optimistic) {
     g_fixpoint_total_rounds++;
     if (iter + 1 > g_fixpoint_rounds) g_fixpoint_rounds = iter + 1;
     g_infer_round = iter + 1;
+    an_reach_live_update(c);   /* (the methods this round infers: an_reach_skips) */
     int ch = 0;
     ch |= AN_PASS("an_latch_range_self_boxed", an_latch_range_self_boxed(c));   /* ahead of the round's binding: self of a reopened Range */
     ch |= AN_PASS("an_latch_string_self_boxed", an_latch_string_self_boxed(c));   /* ...and of a reopened String */
@@ -67902,6 +68098,7 @@ void analyze_program(Compiler *c) {
   mark_stopped_loops(c);   /* (before a pass folds a test of a loop's value) */
   g_fixpoint_total_rounds = 0;
   double tm_fp = sp_timing_now();
+  an_reach_park(c);   /* (the methods not reached, out of the rounds: an_reach_live_update) */
   AN_STEP_V("an_phase_infer_fixpoint", an_phase_infer_fixpoint(c));
   /* (`n.x ||= v` on a receiver that settled nil) */
   int nil_cow = desugar_call_op_write(c, 1);
@@ -67957,6 +68154,7 @@ void analyze_program(Compiler *c) {
   /* once more on the settled types, which tell a builtin receiver's call
      from a program method's (cr_recv_builtin_value) */
   AN_STEP_V("compute_reachable", compute_reachable(c, 2));
+  an_reach_settle(c);
   ffi_check_active_callbacks(c);
   mark_warn_uplevel(c);
   /* the cells the reached code reads, now that no entry is made or reached anew */

@@ -77006,7 +77006,7 @@ static int pum_listing_call(const char *m) {
   return pum_in(m, LIST);
 }
 /* a name builtin code may call on a value of the program's: never blanked */
-static int pum_callback_name(const char *m) {
+int pum_name_is_implicit_callback(const char *m) {
   static const char *const CB[] = { "initialize", "initialize_copy", "initialize_dup", "initialize_clone", "to_s",
     "inspect", "to_str", "to_ary", "to_a", "to_h", "to_hash", "to_proc", "to_sym", "to_int", "to_i", "to_f", "to_r",
     "to_c", "to_io", "to_path", "to_json", "to_set", "call", "each", "each_pair", "<=>", "==", "eql?", "equal?", "hash",
@@ -77017,8 +77017,9 @@ static int pum_callback_name(const char *m) {
     "puts", "print", "<<", "freeze", "dup", "clone", "pretty_print", "pretty_print_cycle", "pretty_inspect",
     "instance_variables_to_inspect", "deconstruct", "deconstruct_keys", "begin", "end", "exclude_end?", "-@",
     "+@", "!", "!=", "at_exit", "finalize", NULL };
-  return pum_in(m, CB) || builtin_method_known_any(m);
+  return pum_in(m, CB);
 }
+static int pum_callback_name(const char *m) { return pum_name_is_implicit_callback(m) || builtin_method_known_any(m); }
 /* the callees with arguments a builtin may call back on the program's
    values (sort's <=>, a Hash's eql?, case's ===, Enumerable's each): where
    the program defines one, a call in a blanked method could bind it */
