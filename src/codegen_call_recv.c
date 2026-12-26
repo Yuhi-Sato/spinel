@@ -15634,6 +15634,31 @@ static int emit_range_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
   return 0;
 }
 
+/* A Hash's blockless each_with_index, reverse_each or cycle: the Enumerator holds the Hash, whose pairs it reads when
+   it is walked and which its inspect names */
+static int emit_hash_live_enum(Compiler *c, int id, int recv, Buf *b) {
+  const NodeTable *nt = c->nt;
+  const char *name = nt_str(nt, id, "name");
+  int argc, cyc = sp_streq(name, "cycle");
+  const int *argv = call_args(nt, id, &argc);
+  if (nt_ref(nt, id, "block") >= 0 || argc > cyc || yield_site_type(c, id) != TY_ENUMERATOR ||
+      !(cyc || nt_name_is(nt, id, SYM_EACH_WITH_INDEX) || sp_streq(name, "reverse_each"))) return 0;
+  int th = ++g_tmp;
+  buf_puts(b, "({ "); emit_root_boxed_node(c, recv, th, " ", b);
+  if (cyc && argc) {
+    buf_printf(b, "sp_Enumerator_new_cycle(_t%d, ", th);
+    emit_int_expr(c, argv[0], b);
+    buf_puts(b, "); })");
+  }
+  else if (cyc) {
+    int te = ++g_tmp;
+    buf_printf(b, "sp_Enumerator *_t%d = sp_Enumerator_new_cycle_endless(_t%d); _t%d->meth = SPL(\"cycle\"); _t%d; })", te, th, te, te);
+  }
+  else if (sp_streq(name, "reverse_each")) buf_printf(b, "sp_Enumerator_new_from_rev(_t%d); })", th);
+  else buf_printf(b, "sp_Enumerator_new_ewi(_t%d, 0); })", th);
+  return 1;
+}
+
 int emit_range_call(Compiler *c, int id, Buf *b) {
   const NodeTable *nt = c->nt;
   const char *name = nt_str(nt, id, "name");
@@ -15731,6 +15756,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
       }
     }
   }
+  if (ty_is_hash(rt) && hash_enum_redispatch(c, id) && emit_hash_live_enum(c, id, recv, b)) return 1;
   if (ty_is_hash(rt) && hash_enum_redispatch(c, id) && g_argov.n < MAX_ARG_OVERRIDE)
     return emit_hash_enum_redispatch(c, id, nt, name, recv, b);
   if (rt == TY_RANGE && range_enum_redispatch(c, id))
