@@ -11816,22 +11816,43 @@ static int bam_class_new(Compiler *c, int id, int recv, const char *sym) {
 
 /* Pin the body call (and its block lane's, bcall) of a boxed receiver's Method wrapper, made at site for sym, to the
    def each class of the program meets at the capture where that def is a version of the name (a later def or a
-   prepend gives the class another): the Method keeps the body it was taken from, as one of a single class's does */
+   prepend gives the class another): the Method keeps the body it was taken from, as one of a single class's does. A
+   pin serves the classes below its def's too, so a class of those with a method nearer than it is pinned to its own
+   (ct_pin_for_cls takes the nearest) */
 static void bam_pin_class_arms(Compiler *c, int site, const char *sym, int call, int bcall) {
-  int na = 0;
+  int na = 0, np = 0;
   CplanClassArm *arms = cplan_capture_class_arms(c, site, sym, &na);
-  for (int i = 0; i < na; i++) {
-    int mi = arms[i].mi, ci = mi >= 0 ? c->scopes[mi].class_id : -1;
-    if (arms[i].kind != CP_CARM_METHOD || ci < 0 || comp_class_is_module(c, &c->classes[ci]) ||
-        c->scopes[mi].is_cmethod || call_target(c, -1, arms[i].cls, sym, 0, NULL) == mi) continue;
-    int dup = 0;
-    for (int j = 0; j < i && !dup; j++) dup = arms[j].kind == CP_CARM_METHOD && arms[j].mi == mi;
-    if (dup) continue;
-    cplan_ver_pin(c, call, mi);
-    nt_node_set_int((NodeTable *)c->nt, call, "bam_cls_pins", 1);   /* (its pins are per class: ct_pin_for_cls) */
-    if (bcall >= 0) { cplan_ver_pin(c, bcall, mi); nt_node_set_int((NodeTable *)c->nt, bcall, "bam_cls_pins", 1); }
+  int *pin = na ? sp_xmalloc(sizeof *pin * (size_t)na) : NULL;
+  for (int nearer = 0; nearer < 2; nearer++) {
+    int above = np;
+    if (nearer && !above) break;
+    for (int i = 0; i < na; i++) {
+      int mi = arms[i].mi, ci = mi >= 0 ? c->scopes[mi].class_id : -1;
+      if (arms[i].kind != CP_CARM_METHOD || ci < 0 || comp_class_is_module(c, &c->classes[ci]) || c->scopes[mi].is_cmethod) continue;
+      int own = call_target(c, -1, arms[i].cls, sym, 0, NULL) == mi, need = nearer ? 0 : !own;
+      for (int j = 0; nearer && own && j < above && !need; j++) {
+        int pc = c->scopes[pin[j]].class_id;
+        need = pc != ci && is_descendant(c, ci, pc);
+      }
+      for (int j = 0; j < np && need; j++) need = pin[j] != mi;
+      if (!need) continue;
+      pin[np++] = mi;
+      cplan_ver_pin(c, call, mi);
+      nt_node_set_int((NodeTable *)c->nt, call, "bam_cls_pins", 1);   /* (its pins are per class: ct_pin_for_cls) */
+      if (bcall >= 0) { cplan_ver_pin(c, bcall, mi); nt_node_set_int((NodeTable *)c->nt, bcall, "bam_cls_pins", 1); }
+    }
   }
+  free(pin);
   free(arms);
+}
+
+/* `x.instance_of?(K)`, the test of a boxed capture's arm for class k (K): its reads of x are narrowed to k
+   (isa_guard_local), whatever is below k or mixed into it, as the arm binds a method k is known to have */
+static int bam_split_test(NodeTable *nt, int x, int k, const char *name) {
+  int t = te_call(nt, x, "instance_of?", te_args1(nt, te_class_test(nt, name)), -1);
+  nt_mark_builtin_call(nt, t);
+  nt_node_set_int(nt, t, "bam_split_cls", k + 1);
+  return t;
 }
 
 /* The receiver of a bound Method wrapper's body: `__bam_r`, or a boxed one's `__bam_r[0]` */
@@ -12590,7 +12611,8 @@ static int bam_resolve_object_recv(Compiler *c, int id, const char *bsm, BamPlan
 }
 
 /* Split a boxed-local `x.method(:sym)` across classes whose `sym` has multiple
-   versions so each arm captures the version live at the call site. */
+   versions (`if x.instance_of?(K) then x.method(:sym) ...`), so each arm
+   captures the version live at the call site. */
 static int bam_split_poly_versions(Compiler *c, int id, int recv, const char *sym, TyKind rt) {
   NodeTable *nt = (NodeTable *)c->nt;
   int bam_use = 0;
@@ -12602,7 +12624,8 @@ static int bam_split_poly_versions(Compiler *c, int id, int recv, const char *sy
   int vk[16], nvk = 0;
   for (int i = 0; ks && i < nk && nvk < 16; i++) {
     int k = ks[i];
-    if (k < 0 || k >= c->nclasses || !c->classes[k].name || comp_class_is_module(c, &c->classes[k])) continue;
+    if (k < 0 || k >= c->nclasses || !c->classes[k].name || comp_class_is_module(c, &c->classes[k]) ||
+        c->classes[k].is_builtin_const || c->classes[k].is_native_class || c->classes[k].ary_root > 0) continue;
     if (any_prepend < 0) any_prepend = bam_program_prepends(nt);
     if (bam_versions_of(c, k, sym, any_prepend)) vk[nvk++] = k;
   }
@@ -12628,7 +12651,7 @@ static int bam_split_poly_versions(Compiler *c, int id, int recv, const char *sy
     int arm = te_call(nt, rd2, "method", te_args1(nt, sy), -1);
     nt_node_set_int(nt, arm, "bam_typed_arm", 1);
     int ifn = nt_new_node(nt, "IfNode");
-    nt_node_set_ref(nt, ifn, "predicate", te_call(nt, rd, "is_a?", te_args1(nt, te_class_test(nt, c->classes[vk[i]].name)), -1));
+    nt_node_set_ref(nt, ifn, "predicate", bam_split_test(nt, rd, vk[i], c->classes[vk[i]].name));
     nt_node_set_ref(nt, ifn, "statements", bam_use == 2 ? bam_arm_stmts(nt, selv, i + 1, capv[i + 1], arm) : te_stmts1(nt, arm));
     nt_node_set_ref(nt, ifn, "subsequent", tail);
     if (i > 0) {
@@ -36550,20 +36573,30 @@ static char *pf_top_receiver_versions(Compiler *c, int n0) {
   /* (the names a top-level def yields under, any version of them: a call
      asks the plan only for one of those) */
   ANameHash yielding; memset(&yielding, 0, sizeof yielding);
+  /* (Object's own too: a class's calls ahead of its own def of the name run Object's, which no name finds there) */
+  int oc = comp_core_class(c, CORE_OBJECT);
+  ANameHash of_object; memset(&of_object, 0, sizeof of_object);
   for (int s = 1; s < n0; s++) {
     const Scope *sc = &c->scopes[s];
-    if (sc->class_id < 0 && !sc->is_cmethod && sc->yields && sc->name) anh_add(&yielding, sc->name);
+    if (sc->is_cmethod || !sc->yields || !sc->name) continue;
+    if (sc->class_id < 0) anh_add(&yielding, sc->name);
+    else if (sc->class_id == oc) anh_add(&of_object, sc->name);
   }
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     const char *name = nt_str(nt, id, "name");
     int recv = nt_ref(nt, id, "receiver");
     if (!name || recv < 0 || nt_kind(nt, recv) == NK_SelfNode) continue;
+    if (anh_has(&of_object, name) && ty_is_object(infer_type(c, recv))) {
+      const CallPlan p = cplan_user_fresh(c, id);
+      if (p.mi >= 0 && p.mi < n0 && p.via == UC_REOPEN && c->scopes[p.mi].class_id == oc) mark[p.mi] = 1;
+    }
     int tm = call_target(c, -1, -1, name, CT_TOP, NULL);
     if (tm < 0 || !c->scopes[tm].name || !anh_has(&yielding, c->scopes[tm].name)) continue;
     const CallPlan p = cplan_user_fresh(c, id);
     if (p.mi >= 0 && p.mi < n0 && cplan_root_reopen_call(c, id, &p) && c->scopes[p.mi].class_id < 0) mark[p.mi] = 1;
   }
   anh_free(&yielding);
+  anh_free(&of_object);
   return mark;
 }
 /* The yielding versions an arm of a version entry calls, marked in a table
@@ -37224,7 +37257,7 @@ int make_yield_proc_forms(Compiler *c) {
                     (s < n0 && entry_arms[s]);
     /* (whether a caller other than the unspliced call of blk_captured may run the clone) */
     int other_caller = src->class_id < 0 || shadow_clone || exc_init || exc_reopen || display || conv || exc_text || hook ||
-                       case_eqq || init_version || entry_arm ||
+                       case_eqq || init_version || entry_arm || top_bound ||
                        pf_wanted(c, bsym ? bsym : comp_scope_user_name(src), src) || pf_alias_wanted(c, src) ||
                        pf_in_class_dispatch(c, src) || (src->ctor_cycle && ctor_graph_init(c, s)) ||
                        pf_cmethod_super_wanted(c, s);
@@ -37246,7 +37279,10 @@ int make_yield_proc_forms(Compiler *c) {
        unspliced (a boxed receiver's dispatch arm) passes its block on to
        the version current at the call, as the spliced entry does */
     int own_entry = src->entry == ENTRY_DISPATCH && pf_entry_plain_params(nt, src->def_node);
-    if (named != s && !own_entry && !init_version && !top_bound && !entry_arm && !case_eqq && !obj_version) {
+    /* (and a version a later def replaces, which a call bound by its version runs: a boxed receiver's arm passes it the
+       block as a proc, and the clone of the name is another version's; an initialize's are init_version's) */
+    int bound_version = src->replaced && other_caller && src->class_id >= 0 && !is_initialize_name(src->name);
+    if (named != s && !own_entry && !init_version && !top_bound && !entry_arm && !case_eqq && !obj_version && !bound_version) {
       src->pf_by_name = 1;
       continue;
     }
