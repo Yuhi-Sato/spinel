@@ -5123,9 +5123,18 @@ static int irange_member_hop(Compiler *c, int n) {
   int r = nt_ref(nt, n, "receiver");
   return r >= 0 && repr_as_ty(c, r) == TY_RANGE ? r : -1;
 }
+/* ...and the Hash one stands in front of (`h.each_entry`), whose pairs the runtime reads */
+static int hash_member_hop(Compiler *c, int n) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || nt_kind(nt, n) != NK_CallNode || nt_ref(nt, n, "block") >= 0 || !nt_int(nt, n, "made_to_a", 0) ||
+      !nt_name_is(nt, n, SYM_TO_A)) return -1;
+  int r = nt_ref(nt, n, "receiver");
+  return r >= 0 && ty_is_hash(repr_as_ty(c, r)) ? r : -1;
+}
 /* The receiver a blockless Enumerator maker boxes as its source */
 void emit_enum_maker_source(Compiler *c, int recv, Buf *b) {
   int r = irange_member_hop(c, recv);
+  if (r < 0) r = hash_member_hop(c, recv);
   emit_boxed(c, r >= 0 ? r : recv, b);
 }
 
@@ -21004,12 +21013,12 @@ int emit_blockless_enumerator(Compiler *c, int id, Buf *b) {
     if (sp_streq(name, "each_entry")) {
       int te = ++g_tmp;
       buf_printf(b, "({ sp_Enumerator *_t%d = sp_enum_ary_each(", te);
-      emit_boxed(c, recv, b);
+      emit_enum_maker_source(c, recv, b);
       buf_printf(b, ", 0); _t%d->meth = SPL(\"each_entry\"); _t%d; })", te, te);
       return 1;
     }
     buf_puts(b, "sp_enum_ary_each(");
-    emit_boxed(c, recv, b); buf_printf(b, ", %d)", sp_streq(name, "reverse_each"));
+    emit_enum_maker_source(c, recv, b); buf_printf(b, ", %d)", sp_streq(name, "reverse_each"));
     return 1;
   }
   /* arr.each_with_index / arr.each_index with no block -> an external

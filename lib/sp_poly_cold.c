@@ -7915,7 +7915,14 @@ static sp_EnumDirect *sp_ewo_run_fresh(sp_EnumDirect *direct) {
   sp_EwoRun *run = (sp_EwoRun *)sp_gc_alloc(sizeof *run, NULL, sp_ewo_run_scan);
   run->direct.fresh = direct->fresh;
   run->direct.pull = direct->pull;
-  run->source = source->source;
+  /* (a Hash's pairs, as they are where the walk starts) */
+  sp_RbVal from = source->source;
+  if (sp_poly_is_hash_kind(from.cls_id)) {
+    SP_GC_ROOT(run);
+    from = sp_box_poly_array(sp_enum_items_from(from));
+    sp_gc_wb(run);
+  }
+  run->source = from;
   run->memo = source->memo;
   return &run->direct;
 }
@@ -7982,12 +7989,21 @@ sp_Enumerator *sp_enum_ewo_live(sp_RbVal src, sp_RbVal memo) {
   sp_EwoRun *saved = (sp_EwoRun *)sp_gc_alloc(sizeof *saved, NULL, sp_ewo_run_scan);
   *saved = (sp_EwoRun){.direct = {.fresh = sp_ewo_run_fresh, .pull = sp_ewo_run_pull},
                        .source = src, .memo = memo};
-  sp_Enumerator *e = sp_Enumerator_new_direct(&saved->direct, sp_box_int(sp_poly_arr_len(src)));
+  sp_Enumerator *e = sp_Enumerator_new_direct(&saved->direct, sp_box_nil());
   SP_GC_ROOT(e);
   sp_gc_wb((void *)e);
   e->source = src; e->has_src = TRUE; e->meth = SPL("each_with_object"); e->gen_result = memo;
   e->yields_pair = TRUE;
   return e;
+}
+
+/* its size, the count of what it walks now */
+sp_int sp_enum_ary_len(sp_RbVal a);
+sp_bool sp_enum_ewo_size(sp_Enumerator *e, sp_int *n) {
+  const sp_EnumDirect *d = (const sp_EnumDirect *)e->gen_cap;
+  if (d->pull != sp_ewo_run_pull) return FALSE;
+  *n = sp_enum_ary_len(((const sp_EwoRun *)d)->source);
+  return TRUE;
 }
 
 SP_COLD sp_Enumerator *sp_adjacent_enumerator(sp_RbVal source, sp_Proc *predicate, const char *meth) {
@@ -10699,8 +10715,22 @@ sp_Enumerator *sp_orange_each_enum(sp_RbVal box, const char *m) {
 
 /* The length and the element i of a boxed Array as they are now, which an
    Enumerator over it reads as it is walked (sp_enum_ary_new) */
-sp_int sp_enum_ary_len(sp_RbVal a) { return sp_poly_arr_len(a); }
-sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i) { return sp_poly_arr_get(sp_arr_res(a), i); }
+sp_int sp_enum_ary_len(sp_RbVal a) { return sp_poly_is_hash_kind(a.cls_id) ? sp_poly_length(a) : sp_poly_arr_len(a); }
+sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i) {
+  return sp_poly_is_hash_kind(a.cls_id) ? sp_poly_each_elem(a, i) : sp_poly_arr_get(sp_arr_res(a), i);
+}
+/* Is pair still the Hash h's entry i: its key and its value, each the same by its box */
+sp_bool sp_enum_hash_holds(sp_RbVal h, sp_int i, sp_RbVal pair) {
+  sp_PolyArray *p = pair.tag == SP_TAG_OBJ && pair.cls_id == SP_BUILTIN_POLY_ARRAY ? (sp_PolyArray *)pair.v.p : NULL;
+  if (!p || p->len != 2) return FALSE;
+  sp_RbVal k = sp_box_nil(), v = sp_box_nil();
+  sp_poly_hash_pair_i(h, i, &k, &v);
+  return p->data[0].tag == k.tag && p->data[0].cls_id == k.cls_id && p->data[0].v.i == k.v.i &&
+         p->data[1].tag == v.tag && p->data[1].cls_id == v.cls_id && p->data[1].v.i == v.v.i;
+}
+sp_bool sp_enum_hash_recv(sp_RbVal v) {
+  return v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id) && v.v.p;
+}
 static sp_bool sp_enum_ary_recv(sp_RbVal arr) {
   return arr.tag == SP_TAG_OBJ && sp_poly_is_array_kind(arr.cls_id) && arr.v.p;
 }
@@ -10761,7 +10791,7 @@ sp_Enumerator *sp_poly_each_enum_over(sp_RbVal v, sp_RbVal s, const char *m) {
 sp_Enumerator *sp_Enumerator_new_ewi(sp_RbVal arr, sp_int off) {
   if (SP_UNLIKELY(arr.tag == SP_TAG_NIL)) sp_nil_recv("each_with_index");
   /* an Array's pairs are laid out from it as it is walked (sp_enum_ary_new) */
-  if (sp_enum_ary_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_PAIRS, off, SPL("each_with_index"));
+  if (sp_enum_ary_recv(arr) || sp_enum_hash_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_PAIRS, off, SPL("each_with_index"));
   /* a boxed generator, endless Enumerator or open-ended Range pairs as it is
      pulled (a beginless one raises then) */
   if (sp_poly_io_lines_p(arr)) {
@@ -13667,6 +13697,8 @@ sp_Enumerator *sp_Enumerator_new_from(sp_RbVal arr) {
   { sp_Enumerator *le = sp_range_long_enum(arr, 0); if (le) return le; }
   /* a Float Range's walk raises when it is walked, not when it is made */
   if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_FLOAT_RANGE && arr.v.p) return sp_frange_enum_named(arr, SPL("each"));
+  /* a Hash's pairs are laid out from it as it is walked, as an Array's elements are */
+  if (sp_enum_hash_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_EACH, 0, SPL("each"));
   sp_PolyArray *items = sp_enum_items_from(arr);
   SP_GC_ROOT(items);
   sp_Enumerator *e = (sp_Enumerator *)sp_gc_alloc(sizeof(sp_Enumerator), NULL, sp_Enumerator_scan);
@@ -17807,6 +17839,7 @@ sp_Enumerator *sp_Enumerator_new_from_rev(sp_RbVal arr) {
     }
   }
   { sp_Enumerator *le = sp_range_long_enum(arr, 1); if (le) return le; }
+  if (sp_enum_hash_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_REV, 0, SPL("reverse_each"));
   sp_PolyArray *items = sp_enum_items_from(arr);
   SP_GC_ROOT(items);
   if (items) {
@@ -17891,7 +17924,7 @@ sp_Enumerator *sp_Enumerator_new_cons(sp_RbVal arr, sp_int n) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   if (n < 1) sp_raise_cls("ArgumentError", "invalid size");
   /* an Array's windows are laid out from it as it is walked (sp_enum_ary_new) */
-  if (sp_enum_ary_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_CONS, n, sp_sprintf("each_cons(%lld)", (long long)n));
+  if (sp_enum_ary_recv(arr) || sp_enum_hash_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_CONS, n, sp_sprintf("each_cons(%lld)", (long long)n));
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   sp_int len = items ? items->len : 0;
@@ -19302,7 +19335,7 @@ sp_Enumerator *sp_Enumerator_new_slices(sp_RbVal arr, sp_int n) {
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   if (n < 1) sp_raise_cls("ArgumentError", "invalid slice size");
   /* an Array's slices are laid out from it as it is walked (sp_enum_ary_new) */
-  if (sp_enum_ary_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_SLICES, n, sp_sprintf("each_slice(%lld)", (long long)n));
+  if (sp_enum_ary_recv(arr) || sp_enum_hash_recv(arr)) return sp_enum_ary_new(arr, SP_ENUM_ARY_SLICES, n, sp_sprintf("each_slice(%lld)", (long long)n));
   sp_PolyArray *items = sp_enum_items_from(arr); SP_GC_ROOT(items);
   sp_PolyArray *out = sp_PolyArray_new(); SP_GC_ROOT(out);
   sp_int len = items ? items->len : 0;
@@ -21836,7 +21869,7 @@ sp_PolyArray *sp_yielded_args(int pair, sp_RbVal v) {
 
 sp_Enumerator *sp_enum_pairs_ewo(sp_RbVal arr, sp_RbVal src, sp_RbVal memo) { src = sp_arr_res(src);
   SP_GC_ROOT_RBVAL(arr); SP_GC_ROOT_RBVAL(src); SP_GC_ROOT_RBVAL(memo);
-  if (src.tag == SP_TAG_OBJ && src.v.p && sp_poly_is_array_kind(src.cls_id)) return sp_enum_ewo_live(src, memo);
+  if (src.tag == SP_TAG_OBJ && src.v.p && (sp_poly_is_array_kind(src.cls_id) || sp_poly_is_hash_kind(src.cls_id))) return sp_enum_ewo_live(src, memo);
   sp_Enumerator *e = sp_enum_pairs_new(arr); SP_GC_ROOT(e);
   sp_gc_wb((void *)e);
   e->source = src; e->has_src = TRUE; e->meth = SPL("each_with_object"); e->gen_result = memo;
@@ -21864,7 +21897,7 @@ sp_Enumerator *sp_Enumerator_with_object_enum(sp_Enumerator *e, sp_RbVal memo) {
 }
 
 sp_Enumerator *sp_Enumerator_new_cycle(sp_RbVal arr, sp_int n) {
-  if (sp_enum_ary_recv(arr)) return sp_enum_ary_cycle(arr, n, FALSE);
+  if (sp_enum_ary_recv(arr) || sp_enum_hash_recv(arr)) return sp_enum_ary_cycle(arr, n, FALSE);
   SP_GC_ROOT_RBVAL(arr);   /* published into the enumerator below, after several allocations */
   /* a cycle over a program object may be endless: it is read as it is pulled */
   if (arr.tag == SP_TAG_OBJ && arr.cls_id == SP_BUILTIN_ENUMERATOR && arr.v.p && ((sp_Enumerator *)arr.v.p)->size_own == 1) {
