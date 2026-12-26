@@ -148,6 +148,7 @@ typedef enum {
   BSUP_STRUCT_EQ,     /* Struct#== and Data#==: an object of the same class whose members are == */
   BSUP_COMP_CLAMP,    /* Comparable#clamp */
   BSUP_COMP_BETWEEN,  /* Comparable#between? */
+  BSUP_COMP_OP,       /* Comparable#==, <, <=, > and >= */
   BSUP_SAME,          /* BasicObject#== / #equal?, Kernel#eql?: the same object */
   BSUP_FALSE,         /* BasicObject#!, Kernel#nil?: false */
   BSUP_FROZEN,        /* Kernel#frozen? */
