@@ -58,3 +58,8 @@ class OnlyToInt; def to_int = 5; end
 count = OnlyToInt.new
 [7, "s"].each { |v| puts((v.pow(count) { 1 } rescue $!.class)) if v == "s" }
 [7, "s"].each { |v| puts((v.gcd(count) { 1 } rescue $!.class)) if v == "s" }
+
+# A Range's arm walks it as an Array, so an Array method of the program's own has no arm there.
+module OwnSlices; def slice_when(*a, &b) = [:own, super(*a, &b)]; end
+class Array; prepend OwnSlices; end
+[[1, 2], 1..3, "s"].each { |v| puts((v.slice_when rescue $!.class)) if v == "s" }

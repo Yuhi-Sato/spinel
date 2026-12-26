@@ -16403,6 +16403,8 @@ int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b) {
     if (sp_streq(name, "match") || sp_streq(name, "lines")) return 0;
     if (iter_row_named(name) && (pf || kind == TY_ENUMERATOR || ty_is_range(kind))) return 0;
   }
+  /* (a Range or a Hash is walked as an Array, whose own method of the name, the program's, would answer in its place) */
+  if (kind != TY_POLY_ARRAY && an_reopen_owner(c, id, CORE_ARRAY) >= 0) return 0;
   Buf pre = {0, 0, 0}, val = {0, 0, 0}, out = {0, 0, 0};
   volatile int ok = 1;
   int vs = view_push(c, id, TY_POLY);
