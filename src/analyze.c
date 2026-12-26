@@ -43418,7 +43418,7 @@ static int wnh_call_target(Compiler *c, int call) {
 }
 /* Can value v be a nil the program writes: a nil leaf of it, a call of a
    method that has a path answering nil, a local one of whose writes is such a
-   value, or a parameter a call passes one? What only a builtin may answer (an
+   value, or a parameter a call or a yield passes one? What only a builtin may answer (an
    element read past the end) says no: a Hash is not boxed for that. Asked
    before the nil marks settle.
    The methods (by scope) and the locals already walked are not walked again,
@@ -43427,6 +43427,10 @@ static int wnh_call_target(Compiler *c, int call) {
 typedef struct { Compiler *c; unsigned char *mseen; LocalVar **lseen; int nl, lcap; } NilKeyWalk;
 enum { NIL_KEY_VP = VPS_ALL | VP_AND_LEFT | VP_WRITES };
 static int nil_key_leaf(const VpLeaf *leaf, void *ud);
+/* A value a yield, a block's call or a Proc's binds a block parameter to. */
+static int nil_key_bound(Compiler *c, int v, int how, void *ctx) {
+  return how == BV_WHOLE && v >= 0 && for_each_value_position(c->nt, v, NIL_KEY_VP, nil_key_leaf, ctx);
+}
 static int nil_key_method(NilKeyWalk *k, int mi) {
   Compiler *c = k->c;
   const NodeTable *nt = c->nt;
@@ -43498,6 +43502,7 @@ static int nil_key_local(NilKeyWalk *k, Scope *s, const char *nm, LocalVar *lv) 
     if ((nt_kind(nt, w) == NK_LocalVariableWriteNode || nt_kind(nt, w) == NK_LocalVariableOrWriteNode ||
          nt_kind(nt, w) == NK_LocalVariableAndWriteNode) && comp_scope_of(c, w) == s && sp_streq(nt_str(nt, w, "name"), nm) &&
         for_each_value_position(nt, w, NIL_KEY_VP, nil_key_leaf, k)) return 1;
+  if (lv->is_block_param && block_param_index_values(c, s, nm, 0, ELEM_ANY, nil_key_bound, k)) return 1;
   if (!lv->is_param || !s->name) return 0;
   int pi = 0;
   while (pi < s->nparams && !(s->pnames[pi] && sp_streq(s->pnames[pi], nm))) pi++;
@@ -43534,11 +43539,10 @@ static int nil_key_leaf(const VpLeaf *leaf, void *ud) {
   const char *nm = nt_str(nt, v, "name");
   Scope *s = nm ? comp_scope_of(c, v) : NULL;
   LocalVar *lv = s ? scope_local(s, nm) : NULL;
-  if (!lv || lv->is_block_param) return 0;
-  if (nn_read_nonnil(c, v)) return 0;   /* (one a guard cleared) */
+  if (!lv || nn_read_nonnil(c, v)) return 0;   /* (one a guard cleared) */
   return nil_key_local(k, s, nm, lv);
 }
-/* A store whose Integer or Float key can be a nil the program writes, into a
+/* A store whose Integer, Float or String key can be a nil the program writes, into a
    Hash typed by that key: the Hash is one that holds a nil key, wherever it is
    built. widen_nullable_keyed_hash_literals does this for a local that stays
    in its method, after the types; a Hash an instance variable, a parameter or
@@ -43559,7 +43563,7 @@ static int widen_nil_keyed_stores(Compiler *c) {
       }
       int r = nt_ref(nt, id, "receiver");
       TyKind ht = r >= 0 ? infer_type(c, r) : TY_UNKNOWN;
-      if (!ty_is_hash(ht) || !ty_is_int_or_float(ty_hash_key(ht))) continue;
+      if (!ty_is_hash(ht) || (!ty_is_int_or_float(ty_hash_key(ht)) && ty_hash_key(ht) != TY_STRING)) continue;
       int an; const int *av = nt_call_args(nt, id, &an);
       if (an != (q == 0 ? 2 : 1)) continue;
       if (!for_each_value_position(nt, av[0], NIL_KEY_VP, nil_key_leaf, &k)) continue;
