@@ -27979,6 +27979,9 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
 
     if (recv >= 0 && name && (is_shift_op(name) || sp_streq(name, "curry")))
       changed |= bind_proc_operation(c, id, recv, name);
+    /* (a Proc's Method, `pr.method(:call)`, calls the Proc from its wrapper with the Method's arguments boxed) */
+    if (recv >= 0 && nt_name_has(nt, id, BN_METHOD_OBJECT_MAKER) && infer_type(c, recv) == TY_PROC)
+      changed |= widen_proc_params_poly(c, recv) | widen_reaching_literals_poly(c, recv);
     changed |= bind_proc_block_arg(c, id);
     changed |= bind_method_block_elements(c, id, recv, &caps, &ctmi, &ncaps);
     /* `instance_exec(a, b, &obj.method(m))` with m only the run knows: the Method is called with instance_exec's

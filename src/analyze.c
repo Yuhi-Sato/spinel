@@ -12430,6 +12430,8 @@ static int bam_resolve_builtin_meta(Compiler *c, int id, int recv, const char *b
         if (builtin_id_has_instance_method(builtin_class_at(i)->id, sym)) p->sub_bcls = "NilClass";
         break;
       }
+  /* (a Proc's call, [], yield and ===: Proc's own, which take any arguments) */
+  if (rt == TY_PROC && !p->sub_bcls) p->sub_bcls = "Proc";
   const char *bcls = rt == TY_STRING ? "String" : rt == TY_INT ? "Integer"
                    : rt == TY_FLOAT ? "Float" : rt == TY_SYMBOL ? "Symbol"
                    : ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
@@ -12585,6 +12587,8 @@ static int bam_compute_arity(Compiler *c, int id, int reader_id, BamPlan *p) {
     else { nfwd = BAM_VARIADIC; p->sites_kw = 1; }
   }
   if (p->aset) nfwd = p->sites == 2 || p->sites == 3 ? p->sites : p->slice_recv && p->sites == BAM_VARIADIC ? BAM_VARIADIC : 2;
+  /* (a Proc's call, [], yield and === hand the Proc whatever they are given: a fixed count's sites check none) */
+  if (p->rt == TY_PROC) { p->binop = 0; nfwd = BAM_VARIADIC; p->sym_arity = -1; p->have_arity = 1; p->owner_name = "Proc"; }
   if (nfwd > 8 || p->sites_kw) nfwd = BAM_VARIADIC;
   if (nfwd != BAM_VARIADIC && nfwd < 0) nfwd = 0;
   if (reader_id) nfwd = p->sites_kw = 0;
@@ -12657,7 +12661,9 @@ static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *w
   int slice_alias = p->nfwd == BAM_VARIADIC && sp_streq(sym, "slice") && !p->poly_self && p->slice_recv;
   /* (an Enumerator's with_object is its each_with_object, which builtins/enumerable.rb serves: bam_block_lanes) */
   int wo_alias = p->rt == TY_ENUMERATOR && sp_streq(sym, "with_object");
-  nt_node_set_str(nt, call, "name", slice_alias ? "[]" : wo_alias ? "each_with_object" : sym);
+  nt_node_set_str(nt, call, "name", slice_alias ? "[]" : wo_alias ? "each_with_object"
+                                    /* (a Proc's ===, [] and yield are its call, which takes any count, where === on a value takes one) */
+                                    : p->rt == TY_PROC ? "call" : sym);
   nt_node_set_ref(nt, call, "receiver", rread);
   if (name_is_plain_setter(sym)) nt_set_attr_write(nt, call, 1);
   nt_set_ignore_visibility(nt, call, 1);
@@ -12834,7 +12840,7 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (ty_is_object(p.rt)) {
       if (!bam_resolve_object_recv(c, id, bsm, &p)) continue;
     } else if ((ty_is_nil_void_or_unknown(p.rt) && p.rt != TY_NIL) ||
-               p.rt == TY_CLASS || p.rt == TY_METHOD || p.rt == TY_PROC || p.rt == TY_ENV) {
+               p.rt == TY_CLASS || p.rt == TY_METHOD || (p.rt == TY_PROC && !is_proc_invoke(p.sym)) || p.rt == TY_ENV) {
       continue;
     }
     p.int_nil = p.rt == TY_INT && !imcap && nt_kind(nt, recv) != NK_SelfNode && ts_arg_may_nil(c, recv);
