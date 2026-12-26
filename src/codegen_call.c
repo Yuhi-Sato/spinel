@@ -239,6 +239,21 @@ static int method_defaults_yield(Compiler *c, int mi) {
     if (m->pdefault && m->pdefault[i] >= 0) nt_walk_preorder(c->nt, m->pdefault[i], default_yield_walk, &hit);
   return hit;
 }
+/* For an arm of a class-value dispatch that calls class method mi with the
+   defaults it omits: where a default yields (`def self.read(x = yield(7))`),
+   the yield is to the block the call hands the method, which *blk_tmp holds
+   once hoisted, and the default reads its class as cls. *on says the state
+   was entered; the caller leaves it (arm_dflt_leave) after the arguments. */
+static ArmDflt cmethod_arm_yield_default(Compiler *c, int id, int mi, int *blk_tmp, const char *cls, Buf *dbk, int *on) {
+  Scope *ks = mi >= 0 ? &c->scopes[mi] : NULL;
+  *on = ks && method_defaults_yield(c, mi) && ks->blk_param && ks->blk_param[0] && !ks->yields;
+  if (!*on) return g_arm_dflt;
+  if (*blk_tmp < 0) *blk_tmp = hoist_call_block_proc(c, id);
+  emit_cmethod_block_arg(c, id, ks, *blk_tmp, dbk);
+  const char *bp = dbk->p ? dbk->p : "NULL";
+  if (!strncmp(bp, ", ", 2)) bp += 2;
+  return arm_dflt_proc_enter(cls, ks, bp);
+}
 int ctor_struct_proc_block(Compiler *c, int id, int ci) {
   if (!c->classes[ci].is_struct) return 0;
   int blk = nt_ref(c->nt, id, "block");
@@ -3251,7 +3266,12 @@ int emit_poly_cls_value_prearm(Compiler *c, int id, const char *name, int argc,
     const char *lead = rarm8 ? emit_cmethod_class_value_arg(c, cmi8[i], rcls8, &cb) : emit_cmethod_self_cls_arg(c, cmi8[i], ccls8[i], rcls8, &cb);
     ArgLayout L;
     poly_arm_layout(c, ks, &pargs, &L);
+    Buf dbk = {0};
+    int ydef = 0;
+    ArmDflt sv_ad = cmethod_arm_yield_default(c, id, cmi8[i], &blk_tmp, rcls8, &dbk, &ydef);
     emit_poly_arm_args(c, ks, ks, &L, &pargs, NULL, lead, &pre, &cb);
+    if (ydef) arm_dflt_leave(sv_ad);
+    free(dbk.p);
     arg_layout_free(&L);
     emit_cmethod_block_arg(c, id, ks, blk_tmp, &cb);
     buf_puts(&cb, ")");
@@ -23790,7 +23810,12 @@ static void emit_boxed_cmethod_arm(Compiler *c, int id, const char *nm, const CM
      candidate's refusal raised for another's value. */
   Buf apre; memset(&apre, 0, sizeof apre);
   CgPre sv_pre = cg_pre_enter(&apre, g_indent);
+  Buf dbk = {0};
+  int ydef = 0;
+  ArmDflt sv_ad = cmethod_arm_yield_default(c, id, ksym, &blk_tmp, rcls, &dbk, &ydef);
   emit_args_filled(c, ksym, nt_ref(c->nt, id, "arguments"), leadk, &cb);
+  if (ydef) arm_dflt_leave(sv_ad);
+  free(dbk.p);
   emit_cmethod_block_arg(c, id, &c->scopes[ksym], blk_tmp, &cb);
   cg_pre_leave(sv_pre);
   buf_puts(&cb, ")");
@@ -32776,7 +32801,7 @@ static int bind_arg_isa_builtin(Compiler *c, int arg, TyKind ot, const char *own
         return -1;
       }
     }
-    an = an ? an : ot == TY_BOOL ? "TrueClass" : builtin_class_of_type(ot);
+    an = an ? an : root_receiver_class(ot);
     /* a value typed bool is a true or a false: the run answers which */
     if (ot == TY_BOOL && (sp_streq(own, "TrueClass") || sp_streq(own, "FalseClass"))) return 1;
   }

@@ -42214,6 +42214,8 @@ int desugar_builtins(Compiler *c) {
                       mm_named && k == NK_CallNode ? nt_str(nt, id, "name") : NULL;
       const LowerRow *al = v && builtin_enum_name_index(v) < 0 ? lower_row_named(LR_ENUM_NAME, v) : NULL;
       if (al) v = al->target;   /* `:collect_concat` is flat_map's (enum_send_copy_take) */
+      /* (and `:with_object` an Enumerator's blockless each_with_object, a Method's wrapper's: bam_block_lanes) */
+      else if (v && sp_streq(v, "with_object")) v = "each_with_object";
       if (v && builtin_enum_name_index(v) >= 0 && !anh_has(&spelled, v)) anh_add(&spelled, v);
     }
   if (late)
@@ -55413,9 +55415,11 @@ int desugar_eval_method_block(Compiler *c) {
     int mc = nt_ref(nt, blk, "expression");
     /* (a local every write of which is such a Method, `m = o.method(:m); k.class_eval(&m)`: the eval is
        `m.call(k)`, the exec `m.call(args...)`) */
+    /* (an eval's receiver is the one argument, evaluated where the call evaluates it: one with an effect of its
+       own stays in order; an exec's is not evaluated at all) */
+    int exec = strstr(nm, "_exec") != NULL;
     if (mc >= 0 && nt_kind(nt, mc) == NK_LocalVariableReadNode && emb_local_holds_method(c, mc) &&
-        emb_pure(nt, nt_ref(nt, id, "receiver")) && !emb_program_defines(nt, "method")) {
-      int exec = strstr(nm, "_exec") != NULL;
+        (!exec || emb_pure(nt, nt_ref(nt, id, "receiver"))) && !emb_program_defines(nt, "method")) {
       int recv = nt_ref(nt, id, "receiver"), args = nt_ref(nt, id, "arguments");
       int ac = 0; if (args >= 0) nt_arr(nt, args, "arguments", &ac);
       if (!exec && ac > 0) continue;
@@ -55436,16 +55440,16 @@ int desugar_eval_method_block(Compiler *c) {
     if (!mn || !sp_streq(mn, "method") || nt_ref(nt, mc, "block") >= 0) continue;
     int mac; const int *mav = nt_call_args(nt, mc, &mac);
     if (mac != 1 || nt_kind(nt, mav[0]) != NK_SymbolNode || !nt_str(nt, mav[0], "value")) continue;
-    int exec = strstr(nm, "_exec") != NULL;
     int recv = nt_ref(nt, id, "receiver");
     int args = nt_ref(nt, id, "arguments");
     /* an eval takes no argument beside its block (one is CRuby's
-       ArgumentError, which the call keeps); the receivers are evaluated in
-       the call's order only when neither has an effect of its own (the
-       exec's receiver is not evaluated at all in the rewrite); and a
+       ArgumentError, which the call keeps); the Method's receiver has no
+       effect of its own, so the eval's, its argument, keeps its place, and
+       the exec's has none either (it is not evaluated at all in the
+       rewrite); and a
        program's own `method` may answer another object's */
     int ac = 0; if (args >= 0) nt_arr(nt, args, "arguments", &ac);
-    if ((!exec && ac > 0) || !emb_pure(nt, recv) || !emb_pure(nt, nt_ref(nt, mc, "receiver")) ||
+    if ((!exec && ac > 0) || (exec && !emb_pure(nt, recv)) || !emb_pure(nt, nt_ref(nt, mc, "receiver")) ||
         emb_program_defines(nt, "method")) continue;
     char *meth = sp_xstrdup(nt_str(nt, mav[0], "value"));
     if (!exec) {

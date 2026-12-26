@@ -16707,6 +16707,32 @@ int cmethod_copy_for_override_only(Compiler *c, int mi, int ci, int def_cls, int
   if (cmethod_reaches_class_ivar(c, mi, def_cls, 0) || cmethod_sends_to_own(c, mi, ci, def_cls)) return 0;
   return sibling_ok || !cmethod_calls_specialized_sibling(c, mi, ci, def_cls, 0);
 }
+/* Does inherited class method mi (defined on def_cls) depend on class ci, which it is called on, only in what a bare
+   `new` or `allocate` of its body, or of a class method it calls, builds: a function that takes the class it is
+   called on (cmethod_takes_self_cls) serves ci with no copy of its own */
+static int cmethod_copy_for_new_only_d(Compiler *c, int mi, int ci, int def_cls, int depth) {
+  const NodeTable *nt = c->nt;
+  if (depth > 8) return 0;
+  for (int id = sn_next(c, mi, -1); id >= 0; id = sn_next(c, mi, id)) {
+    if (allocate_super_reaches_class(c, id)) return 0;
+    if (nt_kind(nt, id) != NK_CallNode || !cm_call_on_self(nt, id)) continue;
+    if (c->has_cm_builtin_alias && cplan_inherited_record_alias(c, id, def_cls, cls_call_name(c, id)) >= 0) return 0;
+    if (nt_name_is(nt, id, SYM_INSTANCE_METHOD)) return 0;
+    /* (a sibling that needs a copy too: for the same reason alone) */
+    const char *nm = nt_str(nt, id, "name");
+    if (cm_call_takes_method(c, id, def_cls)) nm = method_sym_arg(c, id);
+    if (!nm || sp_streq(nm, "new")) continue;
+    MethodLookup ml = { .def_class = -1 };
+    int smi = call_target(c, id, def_cls, nm, CT_CMETHOD, &ml), hn = 0;
+    if (smi < 0 || smi == mi || ml.def_class < 0 || !cmethod_needs_specialization_d(c, smi, ci, ml.def_class, &hn, depth + 1)) continue;
+    if (!cmethod_copy_for_new_only_d(c, smi, ci, ml.def_class, depth + 1)) return 0;
+  }
+  return !cmethod_reaches_class_ivar(c, mi, def_cls, 0) && !cmethod_reaches_override(c, mi, ci, def_cls, 0) &&
+         !cmethod_sends_to_own(c, mi, ci, def_cls);
+}
+int cmethod_copy_for_new_only(Compiler *c, int mi, int ci, int def_cls) {
+  return cmethod_copy_for_new_only_d(c, mi, ci, def_cls, 0);
+}
 static int cmethod_needs_specialization_d(Compiler *c, int mi, int ci, int def_cls,
                                           int *has_new, int depth) {
   uint64_t own_key = 0, need_key = 0;

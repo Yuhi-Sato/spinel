@@ -13262,6 +13262,9 @@ sp_RbVal sp_poly_enum_chk(sp_RbVal v, const char *m) {
   /* an Integer Range's last(n) reads its members from the end
      (sp_range_last_n), a beginless one's too */
   if (!strcmp(m, "last") && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p) return v;
+  /* ...and its max(n) too, a beginless one's (sp_poly_arr_min_max_n) */
+  if (!strcmp(m, "max") && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
+      ((sp_Range *)v.v.p)->nobeg && !((sp_Range *)v.v.p)->fe) return v;
   sp_poly_iter_check(v, m);
   /* first(n) and take(n) run a user object's #each only n far, through the
      Enumerator over it, which the caller reads that far */
@@ -21742,6 +21745,18 @@ sp_RbVal sp_poly_arr_min_max_n(sp_RbVal v, sp_int n, int want_max) {
   if (!want_max && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_OBJ_RANGE && v.v.p &&
       ((sp_ObjRange *)v.v.p)->first.tag != SP_TAG_NIL && ((sp_ObjRange *)v.v.p)->last.tag == SP_TAG_NIL)
     return sp_box_poly_array(sp_orange_first_n((sp_ObjRange *)v.v.p, n));
+  /* (a beginless Integer Range has its greatest n at its end, as the typed max(n) reads them) */
+  if (want_max && v.tag == SP_TAG_OBJ && v.cls_id == SP_BUILTIN_RANGE && v.v.p &&
+      ((sp_Range *)v.v.p)->nobeg && !((sp_Range *)v.v.p)->fe) {
+    sp_Range r = *(sp_Range *)v.v.p;
+    if (r.noend) sp_raise_cls("RangeError", "cannot get the maximum of endless range");
+    sp_int top = sp_range_walk_lim(r, 1);
+    sp_PolyArray *a = sp_PolyArray_new();
+    SP_GC_ROOT(a);
+    if (!sp_range_none(r, 1))
+      for (sp_int i = 0; i < n; i++) sp_PolyArray_push(a, sp_box_int(top - i));
+    return sp_box_poly_array(a);
+  }
   v = sp_poly_span_subject(v);
   SP_GC_ROOT_RBVAL(v);
   if (!(v.tag == SP_TAG_OBJ && sp_poly_is_hash_kind(v.cls_id)))
