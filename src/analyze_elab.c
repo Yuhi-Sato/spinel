@@ -1886,6 +1886,11 @@ typedef struct {
   int builds, nr, nst;
   unsigned nt_ver;
   int *first_req_seq;
+  /* first_site[f]: the first statement of the main region (region 0) holding
+     a load that may run file f (a load in a method body stands at its def's
+     statement), INT_MAX when none does, -1 when one stands elsewhere or a
+     load of a computed path may name any file */
+  int *first_site;
 } ElabReqCache;
 static ElabReqCache g_req_cache;
 
@@ -1906,6 +1911,23 @@ static void elab_req_cache_ensure(Compiler *c, const LoadRecord *r) {
   g_req_cache.nr = nr;
   g_req_cache.nst = r->nst;
   g_req_cache.nt_ver = nt->version;
+  free(g_req_cache.first_site);
+  g_req_cache.first_site = sp_xmalloc(sizeof(int) * (size_t)(nr > 0 ? nr : 1));
+  for (int f = 0; f < nr; f++) g_req_cache.first_site[f] = INT_MAX;
+  NT_FOREACH_KIND(nt, NK_LoadNode, ld) {
+    int eld = ld < r->n ? r->at[ld] : -1, here = eld >= 0 && r->st[eld].region == 0 ? eld : -1;
+    if (prog_load_open(nt, ld)) {
+      for (int f = 0; f < nr; f++) g_req_cache.first_site[f] = -1;
+      break;
+    }
+    int nc = prog_load_ncand(nt, ld), tf = (int)nt_int(nt, ld, "target_file", -1);
+    for (int k = -1; k < nc; k++) {
+      int f = k < 0 ? tf : prog_load_cand(nt, ld, k);
+      if (f < 0 || f >= nr || g_req_cache.first_site[f] < 0) continue;
+      if (here < 0) g_req_cache.first_site[f] = -1;
+      else if (here < g_req_cache.first_site[f]) g_req_cache.first_site[f] = here;
+    }
+  }
   if (nr < 2) return;
 
   /* 1. Build direct adjacency for ANY LoadNode per file, plus `has_open[f]`. */
@@ -2030,6 +2052,18 @@ static int elab_req_before(Compiler *c, const LoadRecord *r, int ea, int eb) {
   return 1;
 }
 
+/* Is `eb`'s file, which no load places, run only by loads that stand in the
+   main region after `ea`? A load in a method body runs no earlier than the
+   method's def (`def start = require "jobs"`, the def after `ea`), so `ea`
+   runs before every statement of the file. */
+static int elab_loaded_after(Compiler *c, const LoadRecord *r, int ea, int eb) {
+  int fb = r->st[eb].file, nr = nt_nroots(c->nt);
+  if (fb <= 0 || fb >= nr || r->st[ea].region != 0 || r->st[eb].region == 0) return 0;
+  elab_req_cache_ensure(c, r);
+  int first = g_req_cache.first_site[fb];
+  return first >= 0 && first != INT_MAX && ea < first;
+}
+
 /* The record's order of two nodes: by the points of their statements
    (a method body's nodes at its def's), node ids within one statement. */
 int elab_order(Compiler *c, int a, int b) {
@@ -2038,8 +2072,8 @@ int elab_order(Compiler *c, int a, int b) {
   int ea = a >= 0 && a < r->n ? r->at[a] : -1, eb = b >= 0 && b < r->n ? r->at[b] : -1;
   if (ea < 0 || eb < 0 || ea == eb) return a < b ? PROG_BEFORE : PROG_AFTER;
   if (r->st[ea].region != r->st[eb].region) {
-    if (elab_req_before(c, r, ea, eb)) return PROG_BEFORE;
-    if (elab_req_before(c, r, eb, ea)) return PROG_AFTER;
+    if (elab_req_before(c, r, ea, eb) || elab_loaded_after(c, r, ea, eb)) return PROG_BEFORE;
+    if (elab_req_before(c, r, eb, ea) || elab_loaded_after(c, r, eb, ea)) return PROG_AFTER;
     return PROG_UNKNOWN;
   }
   return ea < eb ? PROG_BEFORE : PROG_AFTER;
@@ -19896,8 +19930,8 @@ static int lr_version_order(Compiler *c, const LrHist *h, const LrDef *v, LoadPo
   LoadPoint q = v->body ? (LoadPoint){ -1, -1, -1 } : elab_point_of(c, v->node);
   if (!late && !v->body && q.region >= 0 && p.region >= 0 && q.region != p.region) {
     LoadRecord *r = c->lrec;
-    if (elab_req_before(c, r, q.seq, p.seq)) return PROG_BEFORE;
-    if (elab_req_before(c, r, p.seq, q.seq)) return PROG_AFTER;
+    if (elab_req_before(c, r, q.seq, p.seq) || elab_loaded_after(c, r, q.seq, p.seq)) return PROG_BEFORE;
+    if (elab_req_before(c, r, p.seq, q.seq) || elab_loaded_after(c, r, p.seq, q.seq)) return PROG_AFTER;
   }
   int body = v->body || (q.region > 0 && (late == 1 || p.region != q.region)) ? lr_version_extent(c, h, v) : 0;
   if (!body) return late == 1 ? (q.region == 0 ? PROG_BEFORE : PROG_UNKNOWN) : elab_cmp(q, p);
