@@ -12455,10 +12455,13 @@ static int bam_resolve_builtin_meta(Compiler *c, int id, int recv, const char *b
       }
   /* (a Proc's call, [], yield and ===: Proc's own, which take any arguments) */
   if (rt == TY_PROC && !p->sub_bcls) p->sub_bcls = "Proc";
+  /* (an Enumerator's: a name its class, or a module of it, has) */
+  if (rt == TY_ENUMERATOR && !p->sub_bcls && builtin_super_owner("Enumerator", sym, 0)) p->sub_bcls = "Enumerator";
   const char *bcls = rt == TY_STRING ? "String" : rt == TY_INT ? "Integer"
                    : rt == TY_FLOAT ? "Float" : rt == TY_SYMBOL ? "Symbol"
                    : ty_is_array(rt) ? "Array" : ty_is_hash(rt) ? "Hash"
                    : rt == TY_RANGE || rt == TY_STR_RANGE || rt == TY_FLOAT_RANGE ? "Range" : rt == TY_TIME ? "Time"
+                   : rt == TY_ENUMERATOR ? "Enumerator"
                    : rt == TY_BOOL ? "Object" : rt == TY_NIL ? "NilClass" : p->sub_bcls;
   const char *bool_cls = rt == TY_BOOL ? bool_value_class(nt, recv) : NULL;
   if (rt == TY_BOOL && !bool_cls && !bam_bool_builtin_name(sym))

@@ -3703,6 +3703,9 @@ static int range_each_is_external(Compiler *c, int id) {
                  must stay an Enumerator, not materialize to an int array (#3228) */
               sp_streq(m, "with_index") || sp_streq(m, "with_object") ||
               sp_streq(m, "each_with_index") || sp_streq(m, "each_index") ||
+              /* (what every object answers is asked of the Enumerator itself: is_a?, respond_to?, ==, method, tap;
+                 but the instance variable readers, which answer the same for the elements' Array) */
+              (builtin_object_method_known(m) && strncmp(m, "instance_variable", 17) != 0) ||
               /* the forms that answer the RECEIVER: materializing the each
                  would answer the elements instead (#3857). each_entry is
                  renamed to each, so the recorded self-result marks it. */

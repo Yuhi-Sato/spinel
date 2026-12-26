@@ -3257,13 +3257,14 @@ int emit_op_method_owner(Compiler *c, const BopCtx *x, Buf *b) {
     const char *mcls = mrt == TY_STRING ? "String" : mrt == TY_INT ? "Integer"
                      : mrt == TY_FLOAT ? "Float" : mrt == TY_SYMBOL ? "Symbol"
                      : ty_is_array(mrt) ? "Array" : ty_is_hash(mrt) ? "Hash"
-                     : bm_range_ty(mrt) ? "Range" : mrt == TY_TIME ? "Time" : NULL;
+                     : bm_range_ty(mrt) ? "Range" : mrt == TY_TIME ? "Time"
+                     : mrt == TY_ENUMERATOR ? "Enumerator" : NULL;
     if (mcls) {
       /* the class or module that defines the method: Comparable's
          String#between?, Numeric's Integer#abs2, Kernel's String#frozen?;
          the receiver's class where the facts name none */
       const char *osym = is_bam ? bam_builtin_sym(c, target, NULL) : method_sym_arg(c, mn);
-      const char *own = builtin_method_owner(mcls, osym);
+      const char *own = mrt == TY_ENUMERATOR ? builtin_super_owner(mcls, osym, 0) : builtin_method_owner(mcls, osym);
       if (own) mcls = own;
       buf_printf(b, "((void)("); emit_expr_for_effect(c, recv, b);
       buf_puts(b, "), "); emit_builtin_class_value(c, mcls, b); buf_puts(b, ")");
@@ -3317,7 +3318,7 @@ static int method_keeps_receiver(Compiler *c, int mrecv) {
   if (r.kind == RK_SCALAR) return t == TY_INT || t == TY_BOOL || t == TY_SYMBOL;
   if (repr_is_strbuf(r)) return t == TY_STRING;
   if (r.kind == RK_BOXED) return 1;
-  return r.kind == RK_PTR && (ty_is_object(t) || ty_is_array(t) || ty_is_hash(t));
+  return r.kind == RK_PTR && (ty_is_object(t) || ty_is_array(t) || ty_is_hash(t) || t == TY_ENUMERATOR);
 }
 
 /* A reassigned local can hold an UnboundMethod even when its
@@ -5253,9 +5254,11 @@ static void emit_method_undefined_fn(Compiler *c, int id, const NodeTable *nt, i
                    : nrt == TY_FLOAT ? "Float" : nrt == TY_SYMBOL ? "Symbol"
                    : ty_is_array(nrt) ? "Array" : ty_is_hash(nrt) ? "Hash"
                    : bm_range_ty(nrt) ? "Range" : nrt == TY_TIME ? "Time"
+                   : nrt == TY_ENUMERATOR ? "Enumerator"
                    : nrt == TY_BOOL || nrt == TY_NIL || ty_is_object(nrt) ? "Object" : NULL;
   int nknown = 0, nba;
   if (ncls && builtin_method_arity(ncls, sym, &nba)) nknown = 1;
+  if (nrt == TY_ENUMERATOR && builtin_super_owner(ncls, sym, 0)) nknown = 1;
   if (builtin_object_method_known(sym) || priv) nknown = 1;
   if (ncls && !nknown) {
     const char *shown = nrt == TY_NIL ? "NilClass" : ncls;
