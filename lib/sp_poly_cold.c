@@ -12879,7 +12879,7 @@ sp_Time sp_timev_at_sec(sp_RbVal sec) {
 sp_Time sp_timev_add_sub_unit(sp_Time t, sp_RbVal sub, int64_t per) {
   sp_Rational r = {0, 1};
   int have = 0;
-  if (sub.tag == SP_TAG_INT) return sp_timev_add_nsec(t, (int64_t)sub.v.i * (1000000000 / per));
+  if (sub.tag == SP_TAG_INT) return sp_timev_add_units(t, sub.v.i, 1000000000 / per);
   if (sub.tag != SP_TAG_FLT && !sp_poly_is_rational(sub) && !sp_poly_is_brat(sub) && sub.tag != SP_TAG_BIGINT)
     sp_raise_cls("TypeError", sp_sprintf("can't convert %s into an exact number", sp_poly_class_name(sub)));
   if (sp_poly_is_rational(sub)) { r = sp_poly_as_rational(sub); have = 1; }
@@ -12949,7 +12949,7 @@ sp_Time sp_timev_at_args(sp_RbVal args) { args = sp_arr_res(args);
   /* (the unit is checked first, as in CRuby) */
   sp_Time t = sp_timev_at_num(sec);
   sp_RbVal sub = sp_poly_arr_get(args, 1);
-  if (sub.tag == SP_TAG_INT) return sp_timev_add_nsec(t, (int64_t)sub.v.i * mult);
+  if (sub.tag == SP_TAG_INT) return sp_timev_add_units(t, sub.v.i, mult);
   /* a Rational or a Float count of the unit: exact, as CRuby keeps it */
   return sp_timev_add_sub_unit(t, sub, 1000000000 / mult);
 }
