@@ -1572,7 +1572,7 @@ static void cr_live_event(CrLive *lv, const CrRead *r) {
   }
 }
 
-/* The settled types read every method, reached or not: a parameter a call
+/* Inference reads every method, reached or not: a parameter a call
    in an unreached method binds (`Frag.matches?(Sel.new)` in a method nothing
    calls) carries its class into reached code, which then calls the class's
    methods directly. So reached code typed with an instance of a class opens
@@ -1616,11 +1616,14 @@ static void cr_live_super_class_escape(CrLive *lv, int d) {
   if (imi >= 0) cr_live_reach(lv, imi);
 }
 
-static void cr_live_scope(CrLive *lv, int s, char **calls, int ncalls) {
+static void cr_live_scope(CrLive *lv, int s, char **calls, int ncalls, int follow_types) {
   Compiler *c = lv->c;
   if (lv->all) return;
   for (int i = 0; i < lv->nreads[s]; i++) cr_live_event(lv, &lv->reads[s][i]);
-  if (lv->typed && s > 0) {
+  /* Waiting for settled types (lv->typed) can bring an each block into
+     reach after capture marking and yield lowering. Follow inferred
+     classes on both typed passes, but filter receivers only on the last. */
+  if (follow_types && s > 0) {
     cr_live_typed(lv, c->scopes[s].body);
     if (c->scopes[s].def_node >= 0) cr_live_typed(lv, nt_ref(c->nt, c->scopes[s].def_node, "parameters"));
   }
@@ -2505,7 +2508,7 @@ static void cr_drain_bfs(CrReachCtx *R) {
       if (t >= 0 && t < c->nscopes && c->scopes[t].is_proc_form && c->scopes[t].pf_source > 0 &&
           c->scopes[c->scopes[t].pf_source - 1].entry == ENTRY_DISPATCH) cr_mark_name(R, mn);
     }
-    cr_live_scope(&R->lv, s, R->scope_calls[s], R->sc_n[s]);
+    cr_live_scope(&R->lv, s, R->scope_calls[s], R->sc_n[s], R->typed);
   }
 }
 
