@@ -12745,22 +12745,21 @@ static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *w
 
 static int ts_arg_may_nil(Compiler *c, int a);
 /* A Method that may store an element of another kind (`a.method(:map!)`,
-   `a.method(:fill)`), taken on receiver `r`, a typed Array of kind `rt`. A
-   call in sight widens the receiver by what it stores (iwcu_method_sites);
+   `a.method(:fill)`), taken on receiver `r`, a typed Array of kind `rt` or a
+   box that may hold one (a row of a nested Array). A call in sight widens the
+   receiver by what it stores (iwcu_method_sites);
    one that is not, a held or passed Method's, stored into a converted copy
    or raised. The arrays `r` can be are built as the general Array, as for a
    parameter such a store is made through (widen_arg_array). push, << and
    []= of an Integer or String Array keep their typed adapters. Returns 1 on a
    change: the wrapper waits for the receiver's new type. */
-static int bam_widen_stored_array(Compiler *c, int id, int r, TyKind rt) {
+static int bam_widen_stored_array(Compiler *c, const char *sym, int r, TyKind rt) {
   static const char *const stores[] = { "map!", "collect!", "fill", "replace", "concat", "unshift", "prepend",
                                         "insert", "append", "<<", "push", "[]=", NULL };
-  if (rt != TY_INT_ARRAY && rt != TY_FLOAT_ARRAY && rt != TY_STR_ARRAY) return 0;
-  if (!sp_streq(nt_str(c->nt, id, "name"), "method")) return 0;
-  const char *sym = method_sym_arg(c, id);
+  if (rt != TY_INT_ARRAY && rt != TY_FLOAT_ARRAY && rt != TY_STR_ARRAY && rt != TY_POLY) return 0;
   if (!sym || (rt != TY_FLOAT_ARRAY && (sp_streq(sym, "push") || sp_streq(sym, "<<") || sp_streq(sym, "[]=")))) return 0;
   for (int k = 0; stores[k]; k++)
-    if (sp_streq(sym, stores[k])) return widen_arg_array(c, r);
+    if (sp_streq(sym, stores[k])) return rt == TY_POLY ? widen_boxed_arrays_of(c, r) : widen_arg_array(c, r);
   return 0;
 }
 static int desugar_builtin_method_obj(Compiler *c) {
@@ -12768,7 +12767,14 @@ static int desugar_builtin_method_obj(Compiler *c) {
   /* (repin wrappers made in an earlier round whose receiver type settled since) */
   for (int s = 0; s < c->nscopes; s++) {
     int dn = c->scopes[s].def_node, site = dn >= 0 ? (int)nt_int(c->nt, dn, "bam_site", 0) : 0;
-    if (site > 0 && bam_recv_wrapper(c, s)) rebound |= an_bam_repin_capture(c, site - 1);
+    if (site <= 0) continue;
+    /* (a row a block takes, `rows.each { |r| m = r.method(:map!); m.call(&:to_s) }`, is followed to its Arrays only
+       once the optimistic rounds settle, after its wrapper was made: asked again here, and the repin follows) */
+    int an = 0, r = nt_ref(c->nt, site - 1, "receiver");
+    const int *av = nt_call_args(c->nt, site - 1, &an);
+    if (!g_infer_optimistic && r >= 0 && an == 1)
+      rebound |= bam_widen_stored_array(c, nt_str(c->nt, av[0], "bam_sym"), r, infer_type(c, r));
+    if (bam_recv_wrapper(c, s)) rebound |= an_bam_repin_capture(c, site - 1);
   }
   static const char *const bnames[] = { "bind", "bind_call" };
   for (int b = 0; b < 2; b++)
@@ -12796,7 +12802,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q], r = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "receiver") : -1;
     rt_of[q] = bam_prescan_recv_type(c, id, r, &reader_of[q]);
-    if (r >= 0 && bam_widen_stored_array(c, id, r, rt_of[q])) { mcalls[q] = -1; changed = 1; }
+    if (r >= 0 && sp_streq(nt_str(nt, id, "name"), "method") &&
+        bam_widen_stored_array(c, method_sym_arg(c, id), r, rt_of[q])) { mcalls[q] = -1; changed = 1; }
   }
   for (int q = 0; q < nmcalls; q++) {
     int id = mcalls[q];
