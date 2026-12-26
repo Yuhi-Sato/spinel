@@ -10458,8 +10458,10 @@ static int bam_block_lanes(Compiler *c, const char *sym, int bcall, int call) {
      blockless lane keeps the builtin's Enumerator) */
   enum_send_copy_take(nt, bcall);
   enum_send_copy_take_own(nt, call);
-  /* (each_with_object has no builtin Enumerator of its own: its blockless form is enumerable.rb's too) */
-  if (sp_streq(nt_str(nt, call, "name"), "each_with_object")) enum_send_copy_take(nt, call);
+  /* (each_with_object has no builtin Enumerator of its own, and tally, grep and grep_v answer none: their blockless
+     forms are enumerable.rb's too) */
+  if (str_in(nt_str(nt, call, "name"), (const char *const[]){ "each_with_object", "each_with_index", "tally", "grep", "grep_v", NULL }))
+    enum_send_copy_take(nt, call);
   /* (a wrapper written after the transform lowerings: its block form of
      transform_values! lowers once its receiver is typed,
      desugar_transform_wait) */
@@ -12411,6 +12413,24 @@ static void bam_dispatch_rest_splat(Compiler *c, int call_node, int only_if_args
   if (sp >= 0) splat_dispatch_on_length(c, call_node, &sp, 1, 0, nt_ref(nt, sp, "expression"), NULL);
 }
 
+/* The builtin module, Enumerable or Comparable, whose method sym an instance of the program's class k answers with at
+   capture id: one k's chain included before the capture for sure, where no class of the program made of k defines,
+   undefines or hides the name. NULL otherwise. */
+static const char *bam_object_mixin(Compiler *c, int id, int k, const char *sym) {
+  int ar, en = builtin_enumerable_arity(sym, &ar), nd = 0;
+  if (!en && !is_comparable_module_method(sym)) return NULL;
+  if (en ? !comp_enum_reaches(c, k) || !comp_enum_answers_first(c, id, k, sym)
+         : !comp_comparable_reaches(c, k) || !comp_comparable_answers_first(c, id, k, sym)) return NULL;
+  if (cplan_enum_may_undef(c, k, sym, 1) || !elab_class_mixins_before(c, k, id)) return NULL;
+  const int *ds = comp_descendants(c, k, &nd);
+  int hidden = 0;
+  mtab_enter(c);
+  for (int i = -1; i < nd && !hidden; i++)
+    hidden = comp_method_vis_declared(c, i < 0 ? k : ds[i], sym, NULL) != SP_VIS_PUBLIC;
+  mtab_leave(c);
+  return hidden ? NULL : en ? "Enumerable" : "Comparable";
+}
+
 /* Pre-compute receiver type and class-value reflection reader id for capture `id`
    before wrapper synthesis adds scopes/nodes. */
 static TyKind bam_prescan_recv_type(Compiler *c, int id, int r, int *reader_out) {
@@ -12471,7 +12491,11 @@ static int bam_desugar_receiverless(Compiler *c, int id, const char *nm, int kst
     int cside = es && (es->def_node >= 0 ? es->is_cmethod : id < c->node_cap && c->node_cbody[id] >= 0);
     int creader = cside && builtin_id_has_instance_method(builtin_class_id("Module"), ksym) &&
                   !cplan_any_cmethod_at(c, -1, ksym) && !an_user_defines_method(c, ksym);
-    if ((creader || builtin_object_method_known(ksym)) && !an_user_defines_method(c, nm) &&
+    /* (and a method self's class has from Enumerable or Comparable) */
+    int mixed = es && es->def_node >= 0 && !es->is_cmethod && es->class_id >= 0 &&
+                call_target(c, id, es->class_id, ksym, CT_CAPTURE, NULL) < 0 &&
+                bam_object_mixin(c, id, es->class_id, ksym);
+    if ((creader || mixed || builtin_object_method_known(ksym)) && !an_user_defines_method(c, nm) &&
         call_target(c, id, -1, ksym, CT_TOP | CT_CAPTURE, NULL) < 0) {
       int sn = nt_new_node(nt, "SelfNode");
       if (sn < 0) return 0;
@@ -12617,6 +12641,7 @@ static int bam_resolve_object_recv(Compiler *c, int id, const char *bsm, BamPlan
       }
     if (!p->sub_bcls && builtin_object_method_known(p->sym) && cplan_root_method(c, id, "Object", p->sym, NULL) < 0)
       p->sub_bcls = "Object";
+    if (!p->sub_bcls) p->sub_bcls = bam_object_mixin(c, id, ocid, p->sym);
     if (!p->sub_bcls) {
       const char *rn = comp_resolve_alias(c, ocid, p->sym);
       if (rn && !sp_streq(rn, p->sym) && builtin_object_method_known(rn) &&
@@ -13049,6 +13074,13 @@ static int bam_synth_wrapper(Compiler *c, int id, const char *bsm, const char *w
   LocalVar *plv = scope_local(ws, "__bam_r");
   if (plv) { lv_set_type(plv, p->poly_self ? TY_POLY_ARRAY : p->rt); plv->rbs_seeded = 1; }
   if (plv && p->rt == TY_STRING) plv->rbs_type = TY_STRING;
+  /* (what an object's Enumerable or Comparable method is given is any value, whether or not a call in sight tells) */
+  if (ty_is_object(p->rt) && p->sub_bcls && (sp_streq(p->sub_bcls, "Enumerable") || sp_streq(p->sub_bcls, "Comparable")))
+    for (int i = 0; i < ws->nparams; i++) {
+      LocalVar *av = i != ws->rest_idx && i != ws->kwrest_idx && !sp_streq(ws->pnames[i], "__bam_r") &&
+                     !sp_streq(ws->pnames[i], "__bam_b") ? scope_local(ws, ws->pnames[i]) : NULL;
+      if (av) { lv_set_type(av, TY_POLY); av->rbs_seeded = 1; }
+    }
   int brt = cplan_bam_reopen_target(c, ws_idx);
   if (brt >= 0) {
     int bci = c->scopes[brt].class_id;

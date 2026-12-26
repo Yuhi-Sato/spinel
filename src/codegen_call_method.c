@@ -3851,6 +3851,13 @@ static void emit_bm_hoist_args(Compiler *c, Scope *tm, int shift, int poly_abi,
         buf_printf(b, "sp_RbVal _t%d = %s(", bxtmp[k], pk == TY_FLOAT ? "sp_box_ofloat" : "sp_box_oint");
         emit_oint_expr(c, argv[k], pk, b); buf_puts(b, "); ");
         buf_printf(b, "sp_int _t%d = _t%d.v.i", atmp[k], bxtmp[k]);
+      } else if (bm_want_boxed && k < 16 && pk == TY_UNKNOWN &&
+                 (nt_kind(c->nt, argv[k]) == NK_ArrayNode || nt_kind(c->nt, argv[k]) == NK_HashNode)) {
+        /* (an empty `[]` or `{}` nothing types: the Method takes it boxed) */
+        bxtmp[k] = ++g_tmp; bxo[k] = 1; *any_bxo_out = 1;
+        buf_printf(b, "sp_RbVal _t%d = ", bxtmp[k]); emit_boxed(c, argv[k], b); buf_puts(b, "; ");
+        emit_named_root(c, TY_POLY, "_t", bxtmp[k], b);
+        buf_printf(b, " sp_int _t%d = _t%d.v.i", atmp[k], bxtmp[k]);
       } else if (bm_want_boxed && !ty_is_nil_void_or_unknown(pk)) {
         bxtmp[k] = ++g_tmp;
         emit_ctype(c, pk, b); buf_printf(b, " _t%d = ", bxtmp[k]); emit_expr(c, argv[k], b); buf_puts(b, "; ");

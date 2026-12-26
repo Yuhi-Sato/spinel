@@ -41844,7 +41844,8 @@ static int bi_program_calls_late(const NodeTable *nt, int n0) {
       if (sp_streq(nm, "to_proc")) held = nt_ref(nt, id, "receiver");
       /* (a Method a receiver's `method(:sym)` captures calls sym from the
          wrapper desugar_builtin_method_obj writes: a name it spells) */
-      else if ((sp_streq(nm, "method") || sp_streq(nm, "instance_method")) && nt_ref(nt, id, "receiver") >= 0) {
+      else if (str_in(nm, (const char *const[]){ "method", "instance_method", "public_method", NULL }) &&
+               nt_ref(nt, id, "receiver") >= 0) {
         int mac; const int *mav = nt_call_args(nt, id, &mac);
         if (mac < 1) continue;
         if (nt_kind(nt, mav[0]) != NK_SymbolNode && nt_kind(nt, mav[0]) != NK_StringNode) held = mav[0];
