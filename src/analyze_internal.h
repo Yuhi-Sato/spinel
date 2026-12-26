@@ -578,6 +578,7 @@ int proc_literal_calls_in_sight(Compiler *c, int lit);
 int proc_literal_uncalled(Compiler *c, int lit);
 int proc_lit_carrier(Compiler *c, int v, int lit);
 int widen_hash_arg_for_store(Compiler *c, int arg, TyKind hk, TyKind hv);
+int widen_boxed_arrays_of(Compiler *c, int v);
 int pivs_settle_hash_stores(Compiler *c);
 int pivs_hash_stores_widened(Compiler *c);
 int pivs_hold_box_store(Compiler *c);

@@ -21284,6 +21284,8 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   }
   return ch | widen_boxed_call_tail(c, v, &bk, depth);
 }
+/* The Arrays the boxed value v may be, built as the general Array where they are made. Returns 1 on a change. */
+int widen_boxed_arrays_of(Compiler *c, int v) { return widen_boxed_array_sources(c, v, TY_POLY, 0); }
 
 /* The nodes whose values the call `r` to a method of the program answers, appended to out at n: each value the method
    answers, a parameter it reads unassigned being this call's argument for it, and a value that is itself such a call
@@ -39056,8 +39058,10 @@ static const int *cr_hook_entry_scopes(Compiler *c, const char *name, int ar, in
   return g_cr_hook_sc[ix];
 }
 static void cr_mark_hook_entries(Compiler *c, const char *name, char ***out, int *n, int *cap) {
-  /* The String conversion bridge also invokes its chain entry, and so does a pattern's deconstruct. */
-  int ar = sp_streq(name, "to_str") || sp_streq(name, "deconstruct") ? 0 : sp_streq(name, "deconstruct_keys") ? 1 : cplan_hook_op_arity(name);
+  /* The String conversion bridge also invokes its chain entry, and so do a pattern's deconstruct and a boxed splat's
+     switch #to_a's. */
+  int ar = sp_streq(name, "to_str") || sp_streq(name, "to_a") || sp_streq(name, "deconstruct") ? 0 :
+           sp_streq(name, "deconstruct_keys") ? 1 : cplan_hook_op_arity(name);
   if (ar < 0) return;
   int ns = 0;
   const int *scs = cr_hook_entry_scopes(c, name, ar, &ns);
