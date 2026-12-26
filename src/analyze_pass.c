@@ -12653,6 +12653,11 @@ static int bind_call_args_shifted(Compiler *c, int call_id, int mi, int shift) {
     LocalVar *p = scope_local(m, m->pnames[k + shift]);
     if (!p || p->rbs_seeded) continue;
     TyKind at = infer_type(c, argv[k]);
+    /* (and an empty Array or Hash literal, whose elements nothing types: the wrapper takes it as any value, else
+       the other sites' type alone, a String, read it as one) */
+    int lit = nt_paren_single(nt, argv[k]), ln = -1;
+    if (lit >= 0 && (nt_kind(nt, lit) == NK_ArrayNode || nt_is_hash_kind(nt_kind(nt, lit)))) nt_arr(nt, lit, "elements", &ln);
+    if (at == TY_UNKNOWN && ln == 0) at = TY_POLY;
     if (ty_is_nil_or_void(at)) at = TY_POLY;
     if (lv_widen(p, at)) changed = 1;
   }
