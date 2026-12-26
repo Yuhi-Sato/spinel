@@ -23847,7 +23847,12 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         TyKind mt = sc->ivar_types[i];
         if (!ty_is_int_or_float(mt) && mt != TY_BOOL && mt != TY_SYMBOL && mt != TY_STRING) tm = ++g_tmp;
       }
-      buf_printf(b, "({ sp_bool _t%d = %s.tag == SP_TAG_OBJ && %s.v.p && %s.cls_id == %s->cls_id;", to, k0, k0, k0, rt);
+      buf_printf(b, "({ sp_bool _t%d = %s.tag == SP_TAG_OBJ && %s.v.p && ", to, k0, k0);
+      /* (an instance with a singleton method is still of its Struct class, as sp_poly_same_visible_cls) */
+      if (cls_id_masquerades(c, cid))
+        buf_printf(b, "(%s.cls_id == %s->cls_id || (%s.cls_id >= 0 && sp_cls_visible_fn && "
+                      "sp_cls_visible_fn(%s.cls_id) == sp_cls_visible_fn(%s->cls_id)));", k0, rt, k0, k0, rt);
+      else buf_printf(b, "%s.cls_id == %s->cls_id;", k0, rt);
       buf_printf(b, " if (_t%d && %s.v.p != (void *)%s", to, k0, rt);
       if (tm) buf_printf(b, " && !sp_poly_recur_seen(%s, %s, %s.v.p)", walk, rt, k0);
       buf_puts(b, ") {");
@@ -23856,11 +23861,13 @@ static void emit_super_value(Compiler *c, int id, Buf *b) {
         char fa[300], fb[300];
         snprintf(fa, sizeof fa, "%s->iv_%s", rt, iv_c(sc->ivars[i] + 1));
         snprintf(fb, sizeof fb, "((sp_%s *)%s.v.p)->iv_%s", sc->c_name, k0, iv_c(sc->ivars[i] + 1));
-        buf_printf(b, " if (_t%d) _t%d = %s(", to, to, cmp);
-        emit_member_box(c, sc, i, fa, b);
-        buf_puts(b, ", ");
-        emit_member_box(c, sc, i, fb, b);
-        buf_puts(b, ");");
+        Buf ba, bb; memset(&ba, 0, sizeof ba); memset(&bb, 0, sizeof bb);
+        emit_member_box(c, sc, i, fa, &ba);
+        emit_member_box(c, sc, i, fb, &bb);
+        buf_printf(b, " if (_t%d) _t%d = ", to, to);
+        emit_member_cmp_text(c, sc, i, cmp, ba.p ? ba.p : fa, bb.p ? bb.p : fb, b);
+        buf_puts(b, ";");
+        free(ba.p); free(bb.p);
       }
       if (tm) buf_printf(b, " sp_poly_recur_pop(_t%d);", tm);
       buf_printf(b, " } _t%d; })", to);
