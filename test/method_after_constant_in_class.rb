@@ -1,3 +1,4 @@
+# spinel: int64
 # A class is opened, and one of its methods is defined after a constant. Until
 # the def, a call of the method finds Object's: so it does where making the
 # constant's value runs code of the program's that makes an instance and calls
