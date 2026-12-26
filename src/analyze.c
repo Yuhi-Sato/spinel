@@ -10448,8 +10448,10 @@ static int bam_block_lanes(Compiler *c, const char *sym, int bcall, int call) {
      blockless lane keeps the builtin's Enumerator) */
   enum_send_copy_take(nt, bcall);
   enum_send_copy_take_own(nt, call);
-  /* (each_with_object has no builtin Enumerator of its own: its blockless form is enumerable.rb's too) */
-  if (sp_streq(nt_str(nt, call, "name"), "each_with_object")) enum_send_copy_take(nt, call);
+  /* (each_with_object has no builtin Enumerator of its own, and tally, grep and grep_v answer none: their blockless
+     forms are enumerable.rb's too) */
+  if (str_in(nt_str(nt, call, "name"), (const char *const[]){ "each_with_object", "tally", "grep", "grep_v", NULL }))
+    enum_send_copy_take(nt, call);
   /* (a wrapper written after the transform lowerings: its block form of
      transform_values! lowers once its receiver is typed,
      desugar_transform_wait) */
