@@ -29921,11 +29921,36 @@ static int lr_mixin_under_ifs_only(const NodeTable *nt, int node, int frame) {
   }
   return 1;
 }
+/* Does the path from mixin statement node up to its frame's body pass only
+   through statement lists and the blocks of iterator calls, none of whose
+   bodies jumps (`next`, `break`, `redo`)? With a record that says each block
+   surely runs (no skip, not unsure) and no condition on the path, the mixin
+   surely runs, once or more (`2.times { include M }`), so the copy's defs are
+   there as the walk takes them. */
+static int lr_mixin_in_sure_blocks(const NodeTable *nt, int node, int frame) {
+  const int *par = nt_parents((NodeTable *)nt);
+  int ch = node;
+  for (int p = par[node]; p >= 0 && p != frame; ch = p, p = par[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_StatementsNode || k == NK_ParenthesesNode) continue;
+    if (k == NK_BlockNode) {
+      if (lr_jumps(nt, nt_ref(nt, p, "body"))) return 0;
+      continue;
+    }
+    if (k == NK_CallNode && ch == nt_ref(nt, p, "block")) continue;
+    if (nt_is_class_or_mod_kind(k) || k == NK_ProgramNode) return 1;
+    return 0;
+  }
+  return 1;
+}
 static void lr_splice_defs_need_run(Compiler *c, int node, int feat, const int *ids, int n) {
   const LrStmt *st = lr_stmt_of(c->lrec, node);
   if (!st || !(st->fmay || st->fpartial || st->bmay)) return;
   if (!st->blk && !feat && nt_int(c->nt, node, "mixin_hook_frame", -1) < 0 &&
       lr_mixin_under_ifs_only(c->nt, node, st->frame >= 0 ? c->lrec->st[st->frame].node : -1)) return;
+  if (st->blk && !st->skip && !st->unsure && !st->fmay && !st->bmay && !feat &&
+      nt_int(c->nt, node, "mixin_hook_frame", -1) < 0 &&
+      lr_mixin_in_sure_blocks(c->nt, node, st->frame >= 0 ? c->lrec->st[st->frame].node : -1)) return;
   for (int q = 0; q < n; q++)
     if (lr_splice_defines(c->nt, ids[q], ids, n))
       unsupported_feature(c, node, st->blk
