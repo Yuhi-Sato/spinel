@@ -12800,6 +12800,21 @@ static int bam_widen_stored_array(Compiler *c, int id, int r, TyKind rt) {
     if (sp_streq(sym, stores[k])) return widen_arg_array(c, r);
   return 0;
 }
+/* Is the Method of capture id, on a container of type rt, unbound and bound again to a value of another type
+   (`[1].method(:first).unbind.bind(["a"])`)? A wrapper that takes its receiver as rt read such a value's storage as
+   its own; it takes the receiver boxed instead. */
+static int bam_bound_to_other(Compiler *c, int id, TyKind rt) {
+  const NodeTable *nt = c->nt;
+  static const char *const users[] = { "bind", "bind_call" };
+  if (!ty_is_array(rt) && !ty_is_hash(rt) && rt != TY_ENUMERATOR) return 0;
+  for (int u = 0; u < 2; u++)
+    for (int bc = an_calls_named_first(c, users[u]); bc >= 0; bc = an_calls_named_next(bc)) {
+      if (nt_kind(nt, bc) != NK_CallNode) continue;
+      int an = 0; const int *av = nt_call_args(nt, bc, &an);
+      if (an >= 1 && infer_type(c, av[0]) != rt && bam_unbound_held(c, nt_ref(nt, bc, "receiver"), id, 1)) return 1;
+    }
+  return 0;
+}
 static int desugar_builtin_method_obj(Compiler *c) {
   int rebound = 0;
   /* (repin wrappers made in an earlier round whose receiver type settled since) */
@@ -12883,7 +12898,8 @@ static int desugar_builtin_method_obj(Compiler *c) {
     p.poly_self = p.rt == TY_POLY || p.int_nil || p.rt == TY_FLOAT || p.rt == TY_RANGE || p.rt == TY_STR_RANGE ||
                   p.rt == TY_FLOAT_RANGE || p.rt == TY_COMPLEX || p.rt == TY_RATIONAL || p.rt == TY_NIL ||
                   (g_promote_mode && (p.rt == TY_INT || p.rt == TY_BIGINT)) ||
-                  (p.rt == TY_EXCEPTION && is_gated_exception_accessor(p.sym));
+                  (p.rt == TY_EXCEPTION && is_gated_exception_accessor(p.sym)) ||
+                  (!imcap && !bsm && bam_bound_to_other(c, id, p.rt));
     int split = bam_split_poly_versions(c, id, recv, p.sym, p.rt);
     if (split < 0) continue;
     if (split > 0) { changed = 1; continue; }
