@@ -20166,6 +20166,63 @@ static int widen_fold_param_arrays(Compiler *c, int call, int r, int bi, TyKind 
   for (int i = 0; i < n; i++) ch |= widen_boxed_array_sources(c, lv[i], elem, depth + 1);
   return ch;
 }
+/* 1 when cap is a capture of a builtin's method on a receiver whose wrapper (desugar_builtin_method_obj) takes
+   that receiver, which no call site of the wrapper hands it */
+static int bam_one_capture(Compiler *c, int cap) {
+  const NodeTable *nt = c->nt;
+  cap = nt_paren_single(nt, cap);
+  if (cap < 0 || nt_kind(nt, cap) != NK_CallNode || !nt_name_is(nt, cap, SYM_METHOD) || nt_ref(nt, cap, "receiver") < 0)
+    return 0;
+  int an = 0; const int *av = nt_call_args(nt, cap, &an);
+  if (an != 1 || !av || !nt_str(nt, av[0], "bam_sym")) return 0;
+  int mi = method_obj_target_mi(c, cap);
+  return mi >= 0 && bam_recv_wrapper(c, mi);
+}
+/* The captures (bam_one_capture) a call of a Method calls, `x.method(:[]).call(0)` or one of each write of the
+   local read there, up to max into caps; 0 for any other call, or a write of the local that is no such capture */
+static int bam_call_captures(Compiler *c, int v, int *caps, int max) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, v, "name");
+  if (!nm || !(sp_streq(nm, "call") || sp_streq(nm, "()") || sp_streq(nm, "[]") || sp_streq(nm, "==="))) return 0;
+  int r = nt_paren_single(nt, nt_ref(nt, v, "receiver"));
+  if (r < 0 || nt_kind(nt, r) != NK_LocalVariableReadNode || nt_int(nt, r, "depth", 0) != 0) {
+    if (!bam_one_capture(c, r)) return 0;
+    caps[0] = nt_paren_single(nt, r);
+    return 1;
+  }
+  Scope *sc = comp_scope_of(c, r);
+  const char *ln = nt_str(nt, r, "name");
+  int si = sc ? (int)(sc - c->scopes) : -1, n = 0;
+  if (si < 0 || !ln) return 0;
+  for (int w = comp_lvw_first_valued(c, si, ln); w >= 0; w = comp_lvw_next_valued(c, w, si, ln)) {
+    int val = nt_kind(nt, w) == NK_LocalVariableWriteNode ? nt_ref(nt, w, "value") : -1;
+    if (n == max || !bam_one_capture(c, val)) return 0;
+    caps[n++] = nt_paren_single(nt, val);
+  }
+  return n;
+}
+/* ...for one iterator cn on receiver r whose block, of the call `call`, takes the parameter at bi */
+static int widen_iter_elems_at(Compiler *c, int call, int r, const char *cn, int bi, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  if (r < 0 || !cn) return 0;
+  if (is_reduce_alias(cn) && bi <= 1) return widen_fold_param_arrays(c, call, r, bi, elem, depth);
+  TyKind rt = infer_type(c, r), yt[2];
+  int elem_at = -1, ny = 0;
+  if (ty_is_hash(rt))
+    elem_at = sp_streq(cn, "each_value") ? 0 : is_each_or_pair(cn) ? 1 : -1;
+  else if ((ty_is_array(rt) || rt == TY_POLY) && (ny = ty_block_yield(TY_POLY_ARRAY, cn, yt, 2)) > 0) {
+    /* not each_index, whose block takes an index */
+    const IterRow *ir = iter_row(BOP_ANY_ARRAY, cn, -1, IRF_GAP_FWD);
+    if (!ir || ir->yield[0] != YS_INDEX) elem_at = 0;
+  }
+  /* one element yielded to a block of several parameters is taken apart
+     over them: parameter bi is the element's bi-th (`t.each { |k, row| }`) */
+  int np = 0;
+  while (block_param_name(c, nt_ref(nt, call, "block"), np)) np++;
+  if (elem_at == 0 && ny == 1 && np > 1) return widen_boxed_sub_elem_sources(c, r, bi, elem, depth + 1);
+  if (bi == elem_at) return widen_boxed_elem_sources(c, r, elem, depth + 1);
+  return 0;
+}
 /* What an element iterator hands block parameter `nm` of scope `sc`: an
    element of the receiver, or a Hash's value. Widens the arrays among the
    receiver's elements where they are built (widen_boxed_elem_sources). */
@@ -20184,26 +20241,15 @@ static int widen_iter_param_elems(Compiler *c, Scope *sc, const char *nm, TyKind
       const int *av = a >= 0 ? nt_arr(nt, a, "arguments", &an) : NULL;
       if (an >= 1) { r = av[0]; cn = ibuf; }
     }
-    if (r < 0 || !cn) continue;
-    if (is_reduce_alias(cn) && bi <= 1) {
-      ch |= widen_fold_param_arrays(c, call, r, bi, elem, depth);
+    /* (a Method of the receiver's iterator, called with the block: the iterator on each capture's receiver) */
+    int caps[8], ncap = bam_call_captures(c, call, caps, 8);
+    if (ncap) {
+      for (int q = 0; q < ncap; q++) ch |= widen_iter_elems_at(c, call, nt_ref(nt, caps[q], "receiver"),
+                                                               nt_str(nt, nt_call_args(nt, caps[q], NULL)[0], "bam_sym"),
+                                                               bi, elem, depth);
       continue;
     }
-    TyKind rt = infer_type(c, r), yt[2];
-    int elem_at = -1, ny = 0;
-    if (ty_is_hash(rt))
-      elem_at = sp_streq(cn, "each_value") ? 0 : is_each_or_pair(cn) ? 1 : -1;
-    else if ((ty_is_array(rt) || rt == TY_POLY) && (ny = ty_block_yield(TY_POLY_ARRAY, cn, yt, 2)) > 0) {
-      /* not each_index, whose block takes an index */
-      const IterRow *ir = iter_row(BOP_ANY_ARRAY, cn, -1, IRF_GAP_FWD);
-      if (!ir || ir->yield[0] != YS_INDEX) elem_at = 0;
-    }
-    /* one element yielded to a block of several parameters is taken apart
-       over them: parameter bi is the element's bi-th (`t.each { |k, row| }`) */
-    int np = 0;
-    while (block_param_name(c, nt_ref(nt, call, "block"), np)) np++;
-    if (elem_at == 0 && ny == 1 && np > 1) ch |= widen_boxed_sub_elem_sources(c, r, bi, elem, depth + 1);
-    else if (bi == elem_at) ch |= widen_boxed_elem_sources(c, r, elem, depth + 1);
+    ch |= widen_iter_elems_at(c, call, r, cn, bi, elem, depth);
   }
   return ch;
 }
@@ -21029,6 +21075,28 @@ static int widen_boxed_call_tail(Compiler *c, int v, const BoxedStoreKind *bk, i
   wbhs_by_name -= bk->is_hash;
   return ch;
 }
+/* (a read of an element of the wrapper's receiver, `__bam_r[i]`, `__bam_r.first`) */
+static NtWalkAction bam_elem_read_visit(const NodeTable *nt, int id, int depth, void *ud) {
+  (void)depth;
+  if (nt_kind(nt, id) != NK_CallNode || !elem_read_call(nt, id)) return NT_WALK_CONTINUE;
+  int er = nt_paren_single(nt, nt_ref(nt, id, "receiver"));
+  if (er < 0 || nt_kind(nt, er) != NK_LocalVariableReadNode || !sp_streq(nt_str(nt, er, "name"), "__bam_r"))
+    return NT_WALK_CONTINUE;
+  *(int *)ud = 1;
+  return NT_WALK_STOP;
+}
+/* A call of a Method a builtin's capture made (bam_call_captures) whose wrapper answers an element of its receiver:
+   the arrays among the capture's receiver's elements widen where they are built, as the direct call's would. */
+static int widen_bam_call_elem_sources(Compiler *c, int v, TyKind elem, int depth) {
+  const NodeTable *nt = c->nt;
+  int caps[8], ncap = bam_call_captures(c, v, caps, 8), ch = 0;
+  for (int q = 0; q < ncap; q++) {
+    int dn = c->scopes[method_obj_target_mi(c, caps[q])].def_node, reads = 0;
+    nt_walk_preorder(nt, dn >= 0 ? nt_ref(nt, dn, "body") : -1, bam_elem_read_visit, &reads);
+    if (reads) ch |= widen_boxed_elem_sources_at(c, nt_ref(nt, caps[q], "receiver"), ELEM_ANY, elem, depth + 1);
+  }
+  return ch;
+}
 static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
   /* Only once the optimistic rounds have settled: a slot is boxed for a
@@ -21131,6 +21199,8 @@ static int widen_boxed_array_sources_1(Compiler *c, int v, TyKind elem, int dept
   { int done = 0, ch = widen_boxed_slot_ways(c, v, &bk, depth, &done);
     if (done) return ch; }
   if (k != NK_CallNode) return 0;
+  { int ch = widen_bam_call_elem_sources(c, v, elem, depth);
+    if (ch) return ch; }
   { int done = 0, ch = widen_boxed_call_head(c, v, &bk, depth, &done);
     if (done) return ch; }
   const char *nm = nt_str(nt, v, "name");
