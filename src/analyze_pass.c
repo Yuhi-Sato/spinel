@@ -9352,7 +9352,9 @@ int an_bam_repin_capture(Compiler *c, int cap) {
   int an = 0; const int *av = nt_call_args(nt, cap, &an);
   const char *bsym = an == 1 && av ? nt_str(nt, av[0], "bam_sym") : NULL;
   if (bsym && rpt != TY_UNKNOWN && rt != rpt && !ty_is_nil_void_or_unknown(rt) &&
-      (rt == TY_STRING || ty_is_array(rt) || ty_is_hash(rt) || rt == TY_POLY) && (rpt == TY_STRING || ty_is_array(rpt) || ty_is_hash(rpt)) &&
+      (rt == TY_STRING || ty_is_array(rt) || ty_is_hash(rt) || rt == TY_POLY) &&
+      (rpt == TY_STRING || ty_is_array(rpt) || ty_is_hash(rpt) || (rt == TY_POLY && ty_is_object(rpt) &&
+        !nt_int(nt, c->scopes[mi].def_node, "bam_accessor", 0))) &&   /* (an accessor's keeps its class test, its NameError) */
       !((ty_is_array(rt) && ty_is_array(rpt)) || (ty_is_hash(rt) && ty_is_hash(rpt))) && !nt_int(nt, cap, "bam_remade", 0)) {
     nt_node_set_int((NodeTable *)nt, cap, "bam_remade", 1);
     nt_node_set_str((NodeTable *)nt, av[0], "value", bsym);
