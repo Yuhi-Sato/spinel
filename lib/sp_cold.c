@@ -6025,6 +6025,7 @@ typedef struct {
 sp_int sp_enum_ary_len(sp_RbVal a);
 sp_RbVal sp_enum_ary_at(sp_RbVal a, sp_int i);
 sp_PolyArray *sp_enum_items_from(sp_RbVal v);
+sp_bool sp_enum_hash_recv(sp_RbVal v);
 sp_Bigint *sp_bigint_pow(sp_Bigint *base, int64_t exp);
 static void sp_ary_cmb_scan(void *p) {
   sp_AryCmbRun *run = (sp_AryCmbRun *)p;
@@ -6259,6 +6260,11 @@ static void sp_ary_cycle_scan(void *p) {
 static sp_AryCycleRun *sp_ary_cycle_run(sp_RbVal ary, sp_int n, sp_bool endless);
 static sp_EnumDirect *sp_ary_cycle_fresh(sp_EnumDirect *direct) {
   sp_AryCycleRun *source = (sp_AryCycleRun *)direct;
+  /* (a Hash's rounds repeat the pairs it has where the first starts) */
+  if (sp_enum_hash_recv(source->ary)) {
+    SP_GC_ROOT(source);
+    return &sp_ary_cycle_run(sp_box_poly_array(sp_enum_items_from(source->ary)), source->rounds, source->endless)->direct;
+  }
   return &sp_ary_cycle_run(source->ary, source->rounds, source->endless)->direct;
 }
 static sp_EnumRunStep sp_ary_cycle_pull(sp_EnumDirect *direct, sp_RbVal feed, sp_RbVal *out) {
@@ -8080,6 +8086,9 @@ sp_RbVal sp_Enumerator_size(sp_Enumerator *e) {SP_GC_ROOT(e);
     sp_raise_cls("TypeError", "can't iterate from NilClass");
   if (e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->pull == sp_ary_cmb_pull) return sp_ary_cmb_size(e);
   if (e->gen == sp_enum_direct_generate && ((sp_EnumDirect *)e->gen_cap)->pull == sp_ary_cycle_pull) return sp_ary_cycle_size(e);
+  { extern sp_bool sp_enum_ewo_size(sp_Enumerator *e, sp_int *n);   /* sp_poly_cold.c */
+    sp_int n;
+    if (e->gen == sp_enum_direct_generate && sp_enum_ewo_size(e, &n)) return sp_box_int(n); }
   /* an argless cycle is endless unless there is nothing to repeat */
   if (e->endless) return (e->items && e->items->len > 0) ? sp_box_float(1.0 / 0.0) : sp_box_int(0);
   if (sp_enum_meth_sizeless(e)) return sp_box_nil();
