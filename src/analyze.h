@@ -216,6 +216,13 @@ void prog_file_scopes(Compiler *c);
 void prog_refuse_loads(Compiler *c);
 void prog_refuse_nested_lambda_returns(Compiler *c);
 void prog_settle_files(Compiler *c);
+/* The files a load of file t runs (mark), whether running them may raise a LoadError, and the constant an
+   autoload whose load runs file f registers (guard_autoload_load_errors) */
+void prog_load_closure(Compiler *c, int t, unsigned char *mark);
+int prog_file_of_node(const NodeTable *nt, int node);   /* the graph file a node is in, -1 for none */
+int prog_files_may_raise_load_error(Compiler *c, const unsigned char *mark);
+int prog_autoload_may_raise_load_error(Compiler *c, int ld);
+int prog_autoload_const_of_file(Compiler *c, int f, char *buf, size_t bn);
 /* Is node in a required file prog_settle_files dropped, as no live require
    reaches it? */
 int prog_node_in_dropped_file(Compiler *c, int node);

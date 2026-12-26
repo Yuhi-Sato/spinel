@@ -606,8 +606,11 @@ printf 'autoload ARGV.first || :Lib, File.join(__dir__, "lib")\np Lib\n' > "$tmp
 prints autoload 'loaded|Lib|'
 # A feature name with no directory is looked up on the load path, not beside
 # the file, and a path the compiler does not read names no file of the
-# program: the require raises LoadError where the autoload runs.
-for form in 'autoload :Lib, "lib"' 'autoload :Lib, ARGV.first.to_s' \
+# program: a use of the constant raises the LoadError for a path written out,
+# and the require where the autoload runs for one the run computes.
+printf 'begin\n  autoload :Lib, "lib"\nrescue LoadError\n  puts "load error"\nend\nbegin\n  Lib\nrescue LoadError\n  puts "at use"\nend\n' > "$tmp/autoload/main.rb"
+prints autoload 'at use|'
+for form in 'autoload :Lib, ARGV.first.to_s' \
             'path = File.join(__dir__, "lib"); path.replace(File.join(__dir__, "other")); autoload :Lib, path' \
             'path = File.join(__dir__, "lib"); other = path; other.replace(File.join(__dir__, "x")); autoload :Lib, path'; do
   printf 'begin\n  %s\nrescue LoadError\n  puts "load error"\nend\n' "$form" > "$tmp/autoload/main.rb"

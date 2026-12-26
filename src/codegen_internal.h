@@ -2374,6 +2374,7 @@ void emit_const_flag_set(const LocalVar *lv, const char *key, Buf *b, int indent
 int emit_const_read_stmt(Compiler *c, int id, Buf *b, int indent);
 int emit_const_read_prefix(Compiler *c, int id, Buf *b);
 int emit_undefined_const_test(Compiler *c, int id, TyKind result, Buf *b);
+void emit_class_present(Compiler *c, int ci, Buf *b);
 void emit_const_read_open(Compiler *c, int id, const LocalVar *lv, Buf *b);
 void emit_const_read_close(Compiler *c, int id, const LocalVar *lv, Buf *b);
 int emit_const_class_call_wrap(Compiler *c, int id, Buf *b, void (*emit)(Compiler *, int, Buf *));

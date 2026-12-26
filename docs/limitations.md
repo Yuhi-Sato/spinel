@@ -2520,6 +2520,15 @@ ways:
   adds to other classes) run at the place above, not at the constant's
   first reference inside a statement, and they run even when the program
   never references the constant.
+- A LoadError the file raises (a `require` of a file that is not there, a
+  `gem` that is not installed, whose Gem::MissingSpecError is a LoadError)
+  does not stop the program where the file loads. It is kept, and raised
+  each time the program uses `X`, whether or not the file had defined `X`
+  by then; `defined?(X)` is no use and answers `"constant"`. CRuby runs the
+  file again at each use, so its side effects ahead of the error happen
+  each time; in Spinel they happen once. Where the compiler sees that the
+  file or the gem is missing, it says so in a warning. Any other exception
+  is raised where the file loads.
 - A file that the registering file requires, and that uses `X` at its own
   top level before the registering file reaches the load, finds `X`
   undefined (NameError); in CRuby the reference loads it. Require such a
@@ -2535,8 +2544,9 @@ ways:
   loads nothing.
 
 Like a `require`, the path must name a file the compiler can read when it
-compiles. A path that names no file raises LoadError where the `autoload`
-call runs, even when the constant is never referenced. The load is
+compiles. A path that names no file raises LoadError where `X` is used, as
+above; one only the run computes raises it where the `autoload` call runs,
+even when the constant is never referenced. The load is
 Kernel's: a `require` the program redefines is not called for it.
 
 A program may define its own `autoload`. Spinel reads `def autoload` and

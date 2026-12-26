@@ -22926,6 +22926,16 @@ static void bc_walk(Bc *b, int id, const char *self, int mode) {
     bc_walk(b, nt_ref(nt, id, "value"), self, mode);
     return;
   }
+  /* (an autoload whose path names no file registers its name all the same: a use raises the LoadError, and defined?
+     answers "constant", guard_autoload_load_errors) */
+  if (k == NK_LoadNode && mode == 0 && nt_int(nt, id, "autoload", 0) && is_load_how_missing(nt_str(nt, id, "how"))) {
+    const char *an = nt_str(nt, id, "au_name"), *ow = nt_str(nt, id, "au_owner");
+    char *full = an && ow && sp_streq(ow, "Object") ? sp_xstrdup(an)
+               : an && ow && *top && top[0] != '?' && sp_streq(strrchr(top, ':') ? strrchr(top, ':') + 1 : top, ow) ? bc_join(top, an) : NULL;
+    if (full) bc_define(b, full);
+    free(full);
+    return;
+  }
   if (k == NK_DefinedNode) {
     int v = nt_ref(nt, id, "value");
     NodeKind vk = nt_kind(nt, v);

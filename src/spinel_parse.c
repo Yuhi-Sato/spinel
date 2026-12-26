@@ -3416,7 +3416,13 @@ static void sp_flatten_load(int lid, pm_call_node_t *n, int auto_load) {
   pm_node_t *node = (pm_node_t *)n;
   pm_node_t *arg = n->arguments->arguments.nodes[auto_load ? 1 : 0];
   nt_put_kind(out_nt, lid, NK_LoadNode);
-  if (auto_load) { emit_str(lid, "method", "require"); emit_int(lid, "autoload", 1); }
+  if (auto_load) {
+    emit_str(lid, "method", "require"); emit_int(lid, "autoload", 1);
+    /* (the name it registers, for where a LoadError its file raises is raised: guard_autoload_load_errors) */
+    const pm_node_t *an = n->arguments->arguments.nodes[0];
+    if (PM_NODE_TYPE(an) == PM_SYMBOL_NODE) emit_pm_string(lid, "au_name", &((const pm_symbol_node_t *)an)->unescaped);
+    else if (PM_NODE_TYPE(an) == PM_STRING_NODE) emit_pm_string(lid, "au_name", &((const pm_string_node_t *)an)->unescaped);
+  }
   else emit_const_name(lid, "method", n->name);
   emit_int(lid, "line", pm_newline_list_line(&g_parser->newline_list, node->location.start, g_parser->start_line));
   if (PM_NODE_TYPE(arg) == PM_STRING_NODE) emit_pm_string(lid, "path", &((pm_string_node_t *)arg)->unescaped);
@@ -8974,6 +8980,11 @@ static void sp_au_place_reset(void) {
 
 /* The load placed at g_aur.place[q], a statement of list node `list_id`:
    the LoadNode, or under the registration's flag `if $flag; require; end`. */
+/* ...and the module it registers the name on, by its last name ("Object" on main), where it is known */
+static void sp_au_emit_owner(int lid, const SpGraphSite *st) {
+  if (st->au_self.kind == AU_SELF_MAIN) emit_str(lid, "au_owner", "Object");
+  else if ((st->au_self.kind == AU_SELF_MOD || st->au_self.kind == AU_SELF_CONST) && st->au_self.name) emit_str(lid, "au_owner", st->au_self.name);
+}
 static int sp_flatten_placed(int q, int list_id) {
   SpGraphSite *st = &g_flat_sites.r->site[g_aur.place[q].site];
   pm_call_node_t *n = (pm_call_node_t *)st->call;
@@ -8982,6 +8993,7 @@ static int sp_flatten_placed(int q, int list_id) {
   int line = (int)pm_newline_list_line(&g_parser->newline_list, st->call->location.start, g_parser->start_line);
   ids[nids++] = lid;
   sp_flatten_load(lid, n, 1);
+  sp_au_emit_owner(lid, st);
   if (st->au_place == 2) {
     char flag[48];
     int iid = node_counter++, gid = node_counter++, sid = node_counter++;
@@ -9127,6 +9139,7 @@ static int sp_flatten_autoload(int id, pm_call_node_t *n, int *lidp) {
       nt_put_ref(out_nt, id, "body", sid);
       if (st->au_place) return 2;   /* (its LoadNode is the list's: sp_flatten_placed_loads) */
     }
+    sp_au_emit_owner(lid, st);
   }
   *lidp = lid;
   return 1;
