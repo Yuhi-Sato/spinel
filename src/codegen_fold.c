@@ -12413,6 +12413,9 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
          hash, which takes any key where the rest does (emit_ds_hash_materialize) */
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_%sHash_update(_t%d, _t%d);\n", hk, krhash, ds_hash_tmp);
+      /* (a lone `**h` hands on h's identity mode, as CRuby's copy does) */
+      if (en3 == 1 && nt_kind(nt, elems3[0]) == NK_AssocSplatNode)
+        emit_hash_ident_copy(c, any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH, krhash, ds_hash_type, ds_hash_tmp, g_pre, g_indent);
       splat_seen = 1;
     }
     for (int e3 = 0; e3 < en3 && !merged; e3++) {
@@ -12469,8 +12472,15 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
           else emit_boxed(c, inner3, &pb);
           splat_seen = 1;
           emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "%s(_t%d, %s);\n", any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly",
-                     krhash, pb.p ? pb.p : "sp_box_nil()");
+          if (en3 == 1 && cg_program_cbi(c)) {
+            /* (a lone `**h` hands on h's identity mode, as CRuby's copy does) */
+            int tb = ++g_tmp;
+            buf_printf(g_pre, "{ sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d); %s(_t%d, _t%d); _t%d->ident = sp_poly_hash_ident(_t%d); }\n",
+                       tb, pb.p ? pb.p : "sp_box_nil()", tb, any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly", krhash, tb, krhash, tb);
+          }
+          else
+            buf_printf(g_pre, "%s(_t%d, %s);\n", any ? "sp_kw_merge_any" : "sp_kwrest_merge_poly",
+                       krhash, pb.p ? pb.p : "sp_box_nil()");
           free(pb.p);
           continue;
         }
@@ -12510,6 +12520,11 @@ int emit_kwrest_collect(Compiler *c, Scope *m, int kwh, int ds_hash_tmp,
         splat_seen = 1;
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "sp_%sHash_update(_t%d, _t%d);\n", hk, krhash, src);
+        /* (a lone `**h` hands on h's identity mode, as CRuby's copy does) */
+        if (en3 == 1) {
+          TyKind kt = any ? TY_POLY_POLY_HASH : TY_SYM_POLY_HASH;
+          emit_hash_ident_copy(c, kt, krhash, kt, src, g_pre, g_indent);
+        }
         continue;
       }
       int key3 = nt_ref(nt, elems3[e3], "key");

@@ -2298,7 +2298,12 @@ so `h["a"] = 1; h["a"]` answers `1` where CRuby answers `nil`), a Float that
 is no flonum in CRuby (`h[-0.0] = 3; h[-0.0]` answers `3` where CRuby answers
 `nil`) and an Integer between 2**62 and 2**63 are each found by an equal key
 made apart, where CRuby keeps them apart (see [unboxed value
-types](#unboxed-value-types-identity-is-the-value)). The mode belongs to the
+types](#unboxed-value-types-identity-is-the-value)). The other way round, a
+String key a hash took while it compared by value (`g = {a => 1}`, or
+`g[a] = 1` before `g.compare_by_identity`) is a frozen copy in CRuby, one
+object with every equal frozen String, so an equal literal (`"k"`) or another
+such key (`{b => 7}`) finds it there; here the key is the String given, and
+neither does. The mode belongs to the
 hash and goes where it goes (another name, an argument, a box, a send of a
 name the run gives), and the answers CRuby makes keep it keep it here too
 (`dup`, `clone`, `select`, `reject`, `slice`, `except`, `compact`, `merge`,
