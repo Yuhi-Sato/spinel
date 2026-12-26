@@ -10225,7 +10225,12 @@ static int g_cvb_nalias = -1, g_cvb_alias_full;
 static int cvb_reads_proc(const NodeTable *nt, int n) {
   if (n < 0) return 0;
   NodeKind k = nt_kind(nt, n);
-  if ((k == NK_ConstantReadNode || k == NK_ConstantPathNode) && sp_streq(nt_str(nt, n, "name"), "Proc")) return 1;
+  if (k == NK_ConstantReadNode || k == NK_ConstantPathNode) {
+    const char *cn = nt_str(nt, n, "name");
+    if (sp_streq(cn, "Proc")) return 1;
+    /* (a constant already known to name Proc) */
+    for (int a = 0; a < g_cvb_nalias; a++) if (sp_streq(cn, g_cvb_alias[a])) return 1;
+  }
   int ch;
   for (NtChildIter ci = nt_children(nt, n); nt_child_next(nt, &ci, &ch); )
     if (cvb_reads_proc(nt, ch)) return 1;
@@ -10236,15 +10241,24 @@ static void cvb_find_aliases(const NodeTable *nt) {
   g_cvb_nalias = 0;
   g_cvb_alias_full = 0;
   int wk[] = { NK_ConstantWriteNode, NK_ConstantPathWriteNode, NK_ConstantOrWriteNode, NK_ConstantPathOrWriteNode };
-  for (int w = 0; w < 4; w++) {
-    int n = 0;
-    const int *v = nt_nodes_of_kind(nt, (NodeKind)wk[w], &n);
-    for (int i = 0; i < n; i++) {
-      if (!cvb_reads_proc(nt, nt_ref(nt, v[i], "value"))) continue;
-      int tg = nt_ref(nt, v[i], "target");
-      const char *nm = tg >= 0 ? nt_str(nt, tg, "name") : nt_str(nt, v[i], "name");
-      if (!nm || g_cvb_nalias >= 16) { g_cvb_alias_full = 1; continue; }
-      g_cvb_alias[g_cvb_nalias++] = nm;
+  /* (to a fixed point: `P = Proc; Q = P` names Proc through Q too) */
+  for (int grew = 1; grew && !g_cvb_alias_full; ) {
+    grew = 0;
+    for (int w = 0; w < 4 && !g_cvb_alias_full; w++) {
+      int n = 0;
+      const int *v = nt_nodes_of_kind(nt, (NodeKind)wk[w], &n);
+      for (int i = 0; i < n; i++) {
+        if (!cvb_reads_proc(nt, nt_ref(nt, v[i], "value"))) continue;
+        int tg = nt_ref(nt, v[i], "target");
+        const char *nm = tg >= 0 ? nt_str(nt, tg, "name") : nt_str(nt, v[i], "name");
+        if (!nm) { g_cvb_alias_full = 1; break; }
+        int seen = 0;
+        for (int a = 0; a < g_cvb_nalias && !seen; a++) seen = sp_streq(g_cvb_alias[a], nm);
+        if (seen) continue;
+        if (g_cvb_nalias >= 16) { g_cvb_alias_full = 1; break; }
+        g_cvb_alias[g_cvb_nalias++] = nm;
+        grew = 1;
+      }
     }
   }
 }
@@ -10279,6 +10293,27 @@ static int cvb_proc_may_define(const NodeTable *nt, const char *nm) {
   g_cvb_proc_known |= (1u << (2 * slot)) | ((unsigned)ans << (2 * slot + 1));
   return ans;
 }
+/* Does the program define or alias a method named proc or lambda anywhere? */
+static int cvb_own_maker(const NodeTable *nt) {
+  NT_FOREACH_KIND(nt, NK_DefNode, d)
+    if (nt_name_is2(nt, d, SYM_PROC_M, SYM_LAMBDA)) return 1;
+  NT_FOREACH_KIND(nt, NK_AliasMethodNode, a) {
+    int nn = nt_ref(nt, a, "new_name");
+    const char *v = nn >= 0 ? nt_str(nt, nn, "value") : NULL;
+    if (!v || sp_streq(v, "proc") || sp_streq(v, "lambda")) return 1;
+  }
+  NT_FOREACH_KIND(nt, NK_CallNode, cl) {
+    const char *cn = nt_str(nt, cl, "name");
+    if (!cn || (!sp_streq(cn, "define_method") && !sp_streq(cn, "alias_method") && !sp_streq(cn, "define_singleton_method"))) continue;
+    int an = 0;
+    const int *av = nt_call_args(nt, cl, &an);
+    NodeKind ak = an > 0 ? nt_kind(nt, av[0]) : NK_NilNode;
+    if (ak != NK_SymbolNode && ak != NK_StringNode) return 1;
+    const char *v = nt_str(nt, av[0], ak == NK_SymbolNode ? "value" : "content");
+    if (!v || sp_streq(v, "proc") || sp_streq(v, "lambda")) return 1;
+  }
+  return 0;
+}
 /* st is `-> { ... }.call` or `proc { ... }.call` (lambda { }) whose body cvb_scan accepts: the block, else -1;
    *lam is the lambda literal, or -1 for a proc. */
 static int cvb_called_block(const NodeTable *nt, int st, int *lam) {
@@ -10300,6 +10335,9 @@ static int cvb_called_block(const NodeTable *nt, int st, int *lam) {
   if (!cvb_scan(nt, nt_ref(nt, blk, "body"), &word) || !word) return -1;
   /* (`.call` keeps its old rule; `[]` and `.yield` stay as written where the program may give Proc its own) */
   if (!sp_streq(cn, "call") && cvb_proc_may_define(nt, cn)) return -1;
+  /* (...and where the program has its own proc or lambda, which `proc { private }[]` may call instead of
+     Kernel's: `def self.proc`) */
+  if (!sp_streq(cn, "call") && blk != r && cvb_own_maker(nt)) return -1;
   return blk;
 }
 /* Rewrite the called literal st (cvb_called_block answered blk) as `tap { ... }` in place. */
@@ -10574,6 +10612,9 @@ int desugar_called_visibility_block(Compiler *c) {
       int plain_write = par == st && (stk2 == NK_LocalVariableWriteNode || stk2 == NK_InstanceVariableWriteNode ||
                                       stk2 == NK_GlobalVariableWriteNode || stk2 == NK_ClassVariableWriteNode ||
                                       stk2 == NK_ConstantWriteNode);
+      /* (a nested `[]` or `.yield` stays as written unless it is a plain write's whole value: the tap would run ahead
+         of the operands before it, `[@n += 1, -> { @n *= 10; private }[]]`) */
+      if (!sp_streq(nt_str(nt, call, "name"), "call") && !plain_write) continue;
       int lit = !attr && sn > 1 && plain_write && (lk == NK_IntegerNode || lk == NK_FloatNode || lk == NK_SymbolNode ||
                                     lk == NK_NilNode || lk == NK_TrueNode || lk == NK_FalseNode);
       if (!attr && !lit && (last < 0 || nt_kind(nt, last) != NK_CallNode || nt_ref(nt, last, "receiver") >= 0 ||
