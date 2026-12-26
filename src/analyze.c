@@ -67899,8 +67899,23 @@ static void an_private_ivar_names(Compiler *c) {
     nt_node_set_str(nt, id, "name", buf);
   }
 }
+/* `define_method(name, body) { }`: the body argument is the method, a Method, an UnboundMethod or a Proc, and the
+   block is never called, as CRuby's define_method takes the argument where it has one. Dropped before any pass
+   reads the call. */
+static void drop_define_method_block_beside_body(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  NT_FOREACH_KIND(nt, NK_CallNode, id) {
+    if (!nt_name_is(nt, id, SYM_DEFINE_METHOD)) continue;
+    int blk = nt_ref(nt, id, "block"), an = 0;
+    const int *av = nt_call_args(nt, id, &an);
+    if (blk < 0 || nt_kind(nt, blk) != NK_BlockNode || an != 2 || !av || nt_argv_has_splat(nt, av, an) ||
+        nt_argv_kwh(nt, av, an) >= 0) continue;
+    nt_node_set_ref(nt, id, "block", -1);
+  }
+}
 void analyze_program(Compiler *c) {
   g_join_c = c;
+  drop_define_method_block_beside_body(c);
   /* Capture source IDs before a Symbol block becomes a named call. */
   elab_note_method_ids(c);
   an_note_sent_names(c);
