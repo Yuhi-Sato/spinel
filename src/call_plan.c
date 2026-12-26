@@ -7225,8 +7225,10 @@ static int bam_reopen_walk(Compiler *c, int site, const char *cls, const char *s
     for (int j = i; j < nk && k >= 0; j++) in |= ks[j] == k;
     /* (or a module the program prepends to it, which shadows the class's
        own method as a reopen does) */
-    int own_at = !in && k >= 0 ? elab_own_method_at(c, ks[i], sym, elab_point_of(c, site)) : ELAB_UNKNOWN;
-    in = in || own_at == ELAB_YES;
+    /* (asked too where the record cannot tell which def the lookup meets, a conditional module's the class
+       includes: what the class itself has decides, below) */
+    int own_at = !in && (k >= 0 || !d) ? elab_own_method_at(c, ks[i], sym, elab_point_of(c, site)) : ELAB_UNKNOWN;
+    in = in || (own_at == ELAB_YES && d);
     /* (a def the last class surely gives no def of its own nor a
        prepend's is an included module's or an ancestor's, which the
        class's builtin shadows where the class defines the method itself
