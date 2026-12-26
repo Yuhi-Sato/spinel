@@ -2298,16 +2298,16 @@ so `h["a"] = 1; h["a"]` answers `1` where CRuby answers `nil`), a Float that
 is no flonum in CRuby (`h[-0.0] = 3; h[-0.0]` answers `3` where CRuby answers
 `nil`) and an Integer between 2**62 and 2**63 are each found by an equal key
 made apart, where CRuby keeps them apart (see [unboxed value
-types](#unboxed-value-types-identity-is-the-value)). The hash also has to be
-held in one local or instance variable that is given no other hash (nil or a
-new one is fine), every use of it a call on it the compiler follows: `[]`,
-`[]=`, `store`, `fetch`, `key?` and its kin, `delete`, `dig`, an index
-operator write (`h[k] += 1`), and the iterations and queries that hand no
-new hash out (`each`, `keys`, `delete_if`, `size`, `map`, ...). A call that
-answers another hash (`select`, `merge`, `dup`, `slice`, ...) is refused:
-CRuby's answer keeps the identity, and its keys would no longer be followed.
-So is using the hash as an argument or a value, or the answer of
-`compare_by_identity` as another name for it.
+types](#unboxed-value-types-identity-is-the-value)). The mode belongs to the
+hash and goes where it goes (another name, an argument, a box, a send of a
+name the run gives), and the answers CRuby makes keep it keep it here too
+(`dup`, `clone`, `select`, `reject`, `slice`, `except`, `compact`, `merge`,
+`transform_values`, and a `Marshal` round trip); `transform_keys`, `to_h`
+and `invert` answer a hash that compares by value, as in CRuby. Every hash a
+`compare_by_identity` call can reach is built as one that holds any keys; a
+hash the compiler cannot follow to the call (the answer of `freeze`, for one)
+raises NotImplementedError where the call runs, never going on to compare
+its keys by value.
 
 #### `Set#compare_by_identity`
 

@@ -694,6 +694,7 @@ int emit_hash_collect_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
     buf_printf(g_pre, " _t%d = sp_%sHash_new();\n", tres, hn);
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", tres);
+    emit_hash_ident_copy(c, rt, tres, rt, trecv, g_pre, g_indent);
     int source = emit_hash_snapshot_walk(c, rt, trecv, ti, block, 0);
     int vn = oint_kind(rr.val) && hash_vals_nullable(c, recv);
     int tk = emit_hash_yield_key(c, rr, source, ti);
@@ -1073,6 +1074,7 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
       buf_puts(b, " "); emit_root_new(b, "sp_PolyPolyHash", tr, "");
       if (!keys) {
         int src = ++g_tmp;
+        if (cg_program_cbi(c)) buf_printf(b, " _t%d->ident = sp_poly_hash_ident(_t%d);", tr, th);
         buf_puts(b, " ");
         emit_root_rbvalf(b, src, "", "sp_box_obj(sp_%sHash_dup(_t%d.v.p), %s)", shn, th, hash_box_cls(rt));
         th = src;
@@ -1128,6 +1130,7 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
     emit_indent(g_pre, g_indent); buf_printf(g_pre, "SP_GC_ROOT(_t%d);\n", ts2);
     emit_indent(g_pre, g_indent); emit_ctype(c, rt, g_pre);
     buf_printf(g_pre, " _t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);\n", td2, shn, td2);
+    emit_hash_ident_copy(c, rt, td2, rt, ts2, g_pre, g_indent);
     emit_indent(g_pre, g_indent);
     buf_printf(g_pre, "for (sp_int _t%d = 0; _t%d < SP_HLEN(_t%d); _t%d++) {\n", ti2, ti2, ts2, ti2);
     emit_indent(g_pre, g_indent + 1); emit_ctype(c, rr.key, g_pre);
@@ -1161,6 +1164,7 @@ int emit_transform_hash_expr(Compiler *c, int id, Buf *b) {
   int dvn = oint_kind(dr.val) && hash_vals_nullable(c, id);
   emit_pre_rooted_recv(c, recv, rt, ts);  /* recv preludes flush to g_pre first */
   emit_indent(g_pre, g_indent); emit_ctype(c, dt, g_pre); buf_printf(g_pre, " _t%d = sp_%sHash_new(); SP_GC_ROOT(_t%d);\n", td, dhn, td);
+  if (!keys) emit_hash_ident_copy(c, dt, td, rt, ts, g_pre, g_indent);
   int mark = 0;
   if (keys) mark = emit_hash_walk_begin(rt, ts, ti, g_pre, g_indent);
   else ts = emit_hash_snapshot_walk(c, rt, ts, ti, block, dt == TY_POLY_POLY_HASH || block_param_name(c, block, 1));

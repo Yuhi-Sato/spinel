@@ -10708,3 +10708,17 @@ void emit_captured_init(Compiler *c, CgEmitMode mode, int node, const char *ctyp
              (v.p && v.p[0]) ? v.p : (mode == CE_INT ? "0" : mode == CE_BOXED ? "sp_box_nil()" : "NULL"));
   free(v.p);
 }
+
+/* Does the program call Hash#compare_by_identity (written, or an arm of a run-time name's dispatch)? Only then can a
+   Hash be in the identity mode, and a new Hash made of one copy it (CRuby's select, reject, transform_values, ...). */
+int cg_program_cbi(Compiler *c) {
+  return an_calls_named_first(c, "compare_by_identity") >= 0;
+}
+/* The identity mode of Hash _t<src> (of kind st) copied onto the new Hash _t<dst> (of kind dt), as a line of b at
+   indent ind, where both kinds carry it and the program can set it (cg_program_cbi) */
+void emit_hash_ident_copy(Compiler *c, TyKind dt, int dst, TyKind st, int src, Buf *b, int ind) {
+  if (!cg_program_cbi(c) || (dt != TY_POLY_POLY_HASH && dt != TY_SYM_POLY_HASH) ||
+      (st != TY_POLY_POLY_HASH && st != TY_SYM_POLY_HASH)) return;
+  emit_indent(b, ind);
+  buf_printf(b, "_t%d->ident = _t%d->ident;\n", dst, src);
+}
