@@ -3384,7 +3384,7 @@ int emit_op_method_receiver(Compiler *c, const BopCtx *x, Buf *b) {
                       nt_is_str_or_sym_kind(mrk) ||
                       mrk == NK_ArrayNode || mrk == NK_SelfNode ||
                       mrk == NK_NilNode || mrk == NK_TrueNode || mrk == NK_FalseNode ||
-                      mrk == NK_InstanceVariableReadNode);
+                      mrk == NK_InstanceVariableReadNode || nt_is_const_ref_kind(mrk));
   /* (a super_method's Method may be nil: its own self is read, as below) */
   if (pure && !sup) {
     buf_puts(b, "((void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, "), ");
