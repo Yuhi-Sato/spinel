@@ -9695,6 +9695,11 @@ static void iwcu_getter_apply_ivar(Compiler *c, const NodeTable *nt, IvarWriteIn
   TyKind tvt = st->vt;
   if (ci2->ivar_types[iv2] == TY_POLY && st->is_push && !st->concat_scalar && push_widens_arrays(nt, id, st->vt))
     *changed |= widen_boxed_ivar_array_sources(c, ivw_ix, tcls, tiv, st->vt);
+  /* (the writes no ivar write shows, which the walk of the read follows, widen_boxed_slot_ways: an attribute
+     writer's calls, and what a Struct's constructors hand its member) */
+  if (ci2->ivar_types[iv2] == TY_POLY && !st->concat_scalar &&
+      (st->is_push || (st->is_idx_write && !st->is_splice && st->kt == TY_INT)) && push_widens_arrays(nt, id, st->vt))
+    *changed |= widen_boxed_array_sources(c, nt_ref(nt, id, "receiver"), st->vt, 0);
   if (st->is_push) {
     if (!ty_is_array(ci2->ivar_types[iv2]) && !ivar_has_array_write(c, ivw_ix, tcls, tiv)) {
       int arr = 0;
@@ -20573,6 +20578,15 @@ static int boxed_named_write(Compiler *c, int w, void *ctx) {
     x->ch |= widen_masgn_elem_sources(c, rhs, at, mw, x->bk.elem, x->depth, 1);
   return 0;
 }
+/* ...and the value an attribute writer's call stores (attr_writer_calls), a send or instance_variable_set's last */
+static int boxed_attr_write(Compiler *c, int w, void *ctx) {
+  BoxedNamedWalk *x = ctx;
+  int an = 0;
+  const int *av = nt_call_args(c->nt, w, &an);
+  int at = nt_name_has(c->nt, w, BN_DYN_IVAR_SET_NAME) ? 1 : 0;
+  if ((at ? an >= 2 : an == 1) && nt_kind(c->nt, av[an - 1]) != NK_SplatNode) x->ch |= wbs_walk(c, av[an - 1], &x->bk, x->depth + 1);
+  return 0;
+}
 /* ...and a value a Struct's initialize hands super for the member (struct_super_member_each) */
 static int boxed_super_value(Compiler *c, Scope *ms, int v, void *ctx) {
   BoxedNamedWalk *x = ctx;
@@ -20888,6 +20902,7 @@ static int widen_boxed_slot_ways(Compiler *c, int v, const BoxedStoreKind *bk, i
     }
     BoxedNamedWalk x = { *bk, depth, 0 };
     slot_writes_each(c, NS_IVAR, ivn, icls, boxed_named_write, &x);
+    if (!bk->is_hash) attr_writer_calls(c, icls, ivn, boxed_attr_write, &x);
     /* (a Struct member its own initialize sets through super: the value it hands, `super(x.bytes)`) */
     if (struct_member_set_by_super(c, icls, ivi)) struct_super_member_each(c, icls, ivi, boxed_super_value, &x);
     ch |= x.ch;
@@ -25668,6 +25683,9 @@ static int struct_new_types_members_at(Compiler *c, int id, int ci, int given_on
         changed |= w;
       }
     }
+    /* ...and one the box holds beside another kind (`S.new(c ? %w[t] : 2)`), the Arrays it may be */
+    else if (vnode >= 0 && cls->ivar_types[a] == TY_POLY && cls->ivar_alias_wide[a] && at == TY_POLY)
+      changed |= widen_boxed_array_sources(c, vnode, TY_POLY, 0);
     /* Any other literal key may bind the member too: its name written
        again, whose last value CRuby binds, or a key that is not a Symbol,
        which names a member only at run time, a String by name and a
