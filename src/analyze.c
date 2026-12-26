@@ -863,6 +863,7 @@ typedef struct {
   int *cls_first, *cls_next;    /* class -> its scopes, scope -> the next */
   unsigned char *weak_done;     /* per scope: its reads counted unreached */
   int all;
+  int follow_types;             /* inferred object types can open classes */
   int typed;                    /* the node types are settled */
   int *kid_first, *kid_next;    /* class -> its first subclass (parent link), class -> the next */
   int *desc, *desc_seen, kid_n, desc_stamp;  /* cr_live_desc's answer and its visit stamps */
@@ -1572,7 +1573,7 @@ static void cr_live_event(CrLive *lv, const CrRead *r) {
   }
 }
 
-/* The settled types read every method, reached or not: a parameter a call
+/* Inference reads every method, reached or not: a parameter a call
    in an unreached method binds (`Frag.matches?(Sel.new)` in a method nothing
    calls) carries its class into reached code, which then calls the class's
    methods directly. So reached code typed with an instance of a class opens
@@ -1620,7 +1621,7 @@ static void cr_live_scope(CrLive *lv, int s, char **calls, int ncalls) {
   Compiler *c = lv->c;
   if (lv->all) return;
   for (int i = 0; i < lv->nreads[s]; i++) cr_live_event(lv, &lv->reads[s][i]);
-  if (lv->typed && s > 0) {
+  if (lv->follow_types && s > 0) {
     cr_live_typed(lv, c->scopes[s].body);
     if (c->scopes[s].def_node >= 0) cr_live_typed(lv, nt_ref(c->nt, c->scopes[s].def_node, "parameters"));
   }
@@ -2331,6 +2332,10 @@ static void compute_reachable_once(Compiler *c, int typed) {
   }
   CrLive lv;
   cr_live_begin(&lv, c, queue, &qtail);
+  /* Open classes as soon as inference names them. Waiting for the final
+     pass can reach an each block after capture marking and yield lowering.
+     Only settled types may rule out a receiver's methods. */
+  lv.follow_types = typed != 0;
   lv.typed = typed == 2;
   if (lv.typed) {
     for (int i = 0; i < g_cr_live_dyn_typed.n; i++) free((char *)g_cr_live_dyn_typed.key[i]);
