@@ -12010,6 +12010,7 @@ int infer_write_types(Compiler *c) {
   const unsigned char *acyclic = g_iwt_idx.acyclic;
   for (int s = 0, lv_base = 0; s < iwt_ns; lv_base += c->scopes[s].nlocals, s++) {
     if (!isol[s]) continue;
+    if (an_reach_skips(c, s)) { sc_done[s] = 1; continue; }   /* (a method no run reaches yet) */
     Scope *sc = &c->scopes[s];
     uint64_t self0 = iwt_skip_on ? iwt_scope_locals_sig(sc) : 0;
     if (sc_self0) sc_self0[s] = self0;
@@ -27860,6 +27861,7 @@ static int infer_param_types_ex(Compiler *c, int settle, const NodeTypes *before
        body no longer runs, so it types no parameter) */
     Scope *site_scope = comp_scope_of(c, id);
     if (site_scope && site_scope->ts_all_cloned) continue;
+    if (site_scope && an_reach_skips(c, (int)(site_scope - c->scopes))) continue;   /* (a call no run reaches yet) */
     if (ty_k != NK_CallNode) {
       if (nt_is_super_kind(ty_k)) bind_super_site(c, id, site_scope, ty_k, &changed);
       else bind_write_site(c, id, site_scope, ty_k, &changed);
@@ -36143,6 +36145,7 @@ static int ibp_instance_eval_tap_blocks(Compiler *c, const NodeTable *nt, int ha
   MtabMark mt_pass = mtab_mark(c);
   for (int bi = 0; bi < ibp_bcalls.n; bi++) {
     int id = ibp_bcalls.ids[bi];
+    if (an_reach_skips(c, comp_node_in(c, id) ? c->nscope[id] : -1)) continue;   /* (a block no run reaches yet) */
     mtab_pop(c, mt_pass);
     int blk = nt_ref(nt, id, "block");
     if (blk < 0) continue;
@@ -36203,6 +36206,7 @@ static int ibp_instance_exec_blocks(Compiler *c, const NodeTable *nt, int has_tr
   MtabMark mt_pass = mtab_mark(c);
   for (int bi = 0; bi < ibp_bcalls.n; bi++) {
     int id = ibp_bcalls.ids[bi];
+    if (an_reach_skips(c, comp_node_in(c, id) ? c->nscope[id] : -1)) continue;   /* (a block no run reaches yet) */
     mtab_pop(c, mt_pass);
     int blk = nt_ref(nt, id, "block");
     if (blk < 0) continue;
@@ -36593,6 +36597,7 @@ int infer_block_params(Compiler *c) {
 
   for (int bi = 0; bi < ibp_bcalls.n; bi++) {
     int id = ibp_bcalls.ids[bi];
+    if (an_reach_skips(c, comp_node_in(c, id) ? c->nscope[id] : -1)) continue;   /* (a block no run reaches yet) */
     int block = nt_ref(nt, id, "block");
     if (block < 0) continue;
     const char *name = nt_str(nt, id, "name");
@@ -38262,6 +38267,7 @@ int infer_return_types(Compiler *c) {
      inside irt_scope_or_skip so skipped scopes pay nothing for them) */
   uint64_t irt_key = irt_skip_key(c);
   for (int s = 1; s < c->nscopes; s++) {
+    if (an_reach_skips(c, s)) continue;   /* (a method no run reaches yet) */
     TyKind before = c->scopes[s].ret;
     changed |= irt_scope_or_skip(c, s, &x, irt_key);
     if (c->scopes[s].ret != before) moved[s] = 1;
